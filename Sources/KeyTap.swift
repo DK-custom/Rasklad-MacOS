@@ -127,6 +127,7 @@ final class KeyTap {
     /// В коде (IDE и терминалы, редакторы кода, ``` и `…`) не правим — только ручная клавиша исправления.
     /// Возвращает язык, на котором оказалось слово (язык фразы для следующих), и неоднозначно ли оно.
     private func check() -> (Lang?, Bool) {
+        let started = CFAbsoluteTimeGetCurrent()
         // приложение — заново, без кеша; исключено, если так говорит владелец поля ввода или macOS
         let ids = [inputApp(fresh: true)?.bundleIdentifier, NSWorkspace.shared.frontmostApplication?.bundleIdentifier]
         let pair = ids[0] == ids[1] ? nil : "поле ввода \(ids[0] ?? "?"), активное \(ids[1] ?? "?")"
@@ -175,6 +176,14 @@ final class KeyTap {
         guard let result else {
             let ambiguous = isAmbiguous(keys: keys, current: cur, layouts)
             return (phraseLangAfter(fixed: nil, current: cur, ambiguous: ambiguous), ambiguous)
+        }
+        // Пока опрашивали поле (в браузерах Accessibility бывает медленным), могли нажать следующие клавиши:
+        // они уже в очереди перед нашими Backspace, и те стёрли бы новые буквы, оставив старые. Не правим.
+        let spent = CFAbsoluteTimeGetCurrent() - started
+        if spent > 0.15 { dlog("проверка слова заняла \(Int(spent * 1000)) мс в \(frontAppID() ?? "?")") }
+        if typedDuring(spent) {
+            dlog("правка пропущена: набор продолжился во время проверки (\(Int(spent * 1000)) мс) в \(frontAppID() ?? "?")")
+            return (nil, false)
         }
         if caseFixed, capsLock() { setCapsLock(false) } // Caps Lock включили случайно — выключаем
         lastFix = (result.typed, cur, result.text)
@@ -241,12 +250,20 @@ final class KeyTap {
         // Spotlight тратит первый Backspace на свою подсказку справа от текста («— Искать в …»),
         // а системе о ней не сообщает (ни выделения, ни лишних символов) — стираем на один больше.
         let erase = erase + (spotlightEatsBackspace(frontAppID()) ? 1 : 0)
-        if layouts.current() != lang { selectLayout(layouts.source(lang)) } // та же раскладка — не дёргаем индикатор
         for _ in 0..<erase { postKey(CGKeyCode(kVK_Delete)) }
         for ch in text { postChar(ch, key: layouts.key(for: ch, in: lang)) }
+        // Раскладку — последней: Chromium (Chrome, Claude, Slack) теряет первое нажатие сразу после смены
+        // раскладки, и неудалённой оставалась первая буква («jобязателен»). Символы несут сам текст — раскладка
+        // для них не нужна. Та же раскладка — не дёргаем индикатор.
+        if layouts.current() != lang { selectLayout(layouts.source(lang)) }
     }
 }
 
+
+/// После начала проверки (`spent` секунд назад) была нажата клавиша — по состоянию железа, без наших событий.
+func typedDuring(_ spent: Double) -> Bool {
+    CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) < spent
+}
 
 private func tagged(_ e: CGEvent?, _ flags: CGEventFlags) -> CGEvent? {
     e?.flags = flags // явно: удерживаемые пользователем модификаторы не примешиваются
