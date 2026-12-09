@@ -321,6 +321,66 @@ func editDistance(_ a: String, _ b: String) -> Int {
     return d[a.count][b.count]
 }
 
+/// Другая форма того же слова, а не опечатка: отличается только конечной гласной («пайплайны» → «пайплайна»)
+/// или окончанием множественного числа («кейсы» → «кейс», «tokens» → «token»). Проверка орфографии
+/// не знает профессиональных слов и предлагает ближайшую известную форму — менять её нельзя.
+func isOtherForm(_ a: String, _ b: String) -> Bool {
+    let a = a.lowercased(), b = b.lowercased(), vowels = Set("аеёиоуыэюяaeiouy")
+    func vowel(_ c: Character?) -> Bool { c.map(vowels.contains) ?? false }
+    if a.count == b.count, a.dropLast() == b.dropLast(), vowel(a.last), vowel(b.last) { return true }
+    // исправление теряет множественное число набранного («embedings» -> «embedding»); дописать пропущенное
+    // в конце можно («becaus» -> «because»)
+    func plural(_ w: String) -> Bool { w.hasSuffix("ы") || w.hasSuffix("и") || (w.last?.isASCII == true && w.hasSuffix("s")) }
+    if plural(a), !plural(b), !b.hasPrefix(a) { return true }
+    // набранное длиннее и исправление отбрасывает окончание; дописать пропущенное - опечатка («becaus»)
+    guard a.count > b.count, a.hasPrefix(b) else { return false }
+    let (long, short) = (a, b)
+    let tail = long.dropFirst(short.count)
+    // лишняя гласная, повторяющая предыдущую («helloo»), — опечатка
+    return tail == "s" || tail == "es" || (tail.count == 1 && vowel(tail.first) && tail.first != short.last)
+}
+
+/// Ряды букв на клавиатуре (русская ЙЦУКЕН и английская QWERTY): соседние клавиши - в одном ряду рядом
+/// или в соседнем ряду со сдвигом не больше одной клавиши.
+private let keyRows = ["йцукенгшщзхъ", "фывапролджэ", "ячсмитьбю", "qwertyuiop", "asdfghjkl", "zxcvbnm"].map(Array.init)
+private let keyPlace: [Character: (row: Int, col: Int)] = {
+    var m: [Character: (Int, Int)] = [:]
+    for (r, row) in keyRows.enumerated() { for (c, ch) in row.enumerated() { m[ch] = (r, c) } }
+    return m
+}()
+
+func neighborKeys(_ a: Character, _ b: Character) -> Bool {
+    guard let x = keyPlace[a], let y = keyPlace[b], x.row / 3 == y.row / 3 else { return false }
+    if x.row == y.row { return abs(x.col - y.col) == 1 }
+    let (up, down) = x.row < y.row ? (x, y) : (y, x)
+    return down.row - up.row == 1 && (down.col == up.col || down.col == up.col - 1)
+}
+
+/// Похоже на опечатку при наборе: каждая замена буквы - соседняя клавиша; если правка одна, ещё гласная
+/// вместо гласной («превет»). Пропуск, лишняя и переставленная буква - всегда опечатка. Иначе это
+/// незнакомое словарю слово, которое проверка орфографии подменяет похожим («кейсы» -> «кексы»).
+func typoLike(_ a: String, _ b: String) -> Bool {
+    let a = Array(a.lowercased()), b = Array(b.lowercased()), vowels = Set("аеёиоуыэюяaeiouy")
+    var d = (0...a.count).map { i in (0...b.count).map { j in i == 0 ? j : (j == 0 ? i : 0) } }
+    for i in 1...max(a.count, 1) where i <= a.count {
+        for j in 1...max(b.count, 1) where j <= b.count {
+            d[i][j] = min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1))
+            if i > 1, j > 1, a[i - 1] == b[j - 2], a[i - 2] == b[j - 1] { d[i][j] = min(d[i][j], d[i - 2][j - 2] + 1) }
+        }
+    }
+    // обратный проход: какие замены понадобились
+    var i = a.count, j = b.count, subs: [(Character, Character)] = []
+    while i > 0 || j > 0 {
+        if i > 0, j > 0, a[i - 1] == b[j - 1], d[i][j] == d[i - 1][j - 1] { i -= 1; j -= 1 }
+        else if i > 1, j > 1, a[i - 1] == b[j - 2], a[i - 2] == b[j - 1], d[i][j] == d[i - 2][j - 2] + 1 { i -= 2; j -= 2 }
+        else if i > 0, j > 0, d[i][j] == d[i - 1][j - 1] + 1 { subs.append((a[i - 1], b[j - 1])); i -= 1; j -= 1 }
+        else if i > 0, d[i][j] == d[i - 1][j] + 1 { i -= 1 }
+        else { j -= 1 }
+    }
+    let single = d[a.count][b.count] == 1
+    return subs.allSatisfy { neighborKeys($0.0, $0.1) || (single && vowels.contains($0.0) && vowels.contains($0.1)) }
+}
+
 /// Исправление мелкой опечатки в набранном слове (знаки по краям сохраняются).
 /// `correct` — вариант исправления для ядра слова или nil, если слово верное или вариантов нет.
 func typoFix(_ typed: String, _ correct: (String) -> String?) -> String? {
@@ -329,7 +389,7 @@ func typoFix(_ typed: String, _ correct: (String) -> String?) -> String? {
     let core = String(chars[first...last])
     guard core.count >= 4, core.allSatisfy({ $0.isLetter || $0 == "-" || $0 == "'" }),
           !core.allSatisfy({ !$0.isLetter || $0.isUppercase }), // аббревиатуры не трогаем
-          let fixed = correct(core), fixed != core, !fixed.contains(" "),
+          let fixed = correct(core), fixed != core, !fixed.contains(" "), !isOtherForm(core, fixed), typoLike(core, fixed),
           editDistance(core.lowercased(), fixed.lowercased()) <= (core.count >= 7 ? 2 : 1) else { return nil }
     return String(chars[..<first]) + fixed + String(chars[(last + 1)...])
 }
