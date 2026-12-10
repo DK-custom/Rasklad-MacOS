@@ -54,10 +54,10 @@ python3 -I ItDict/build.py --install   # rebuild and install the "IT-терми�
 python3 -I ItDict/test_build.py        # dictionary builder test
 ```
 
-Signing: `build.sh` signs with the "Rasklad Dev" certificate from the keychain if present
-(self-signed, code signing only), so macOS permissions survive rebuilds; otherwise it signs ad-hoc
-and permissions have to be granted again after every build. The app is not notarized: on another Mac
-the first launch goes through Privacy & Security → "Open Anyway".
+Signing: since 2.0 releases are signed with Developer ID and notarized by Apple (`./build.sh dist`
+needs the "Developer ID Application" certificate and the `rasklad-notary` notarytool profile).
+Without Developer ID `build.sh` falls back to the self-signed "Rasklad Dev" certificate, then to ad-hoc
+(permissions have to be granted again after every build).
 
 ## Install
 

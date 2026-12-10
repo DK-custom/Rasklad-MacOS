@@ -71,6 +71,8 @@ Menu bar утилита для macOS, замена Punto Switcher. Swift, без
 - 1.9.9: короткое русское в английской фразе («apple b google», «API lkz Python») оставалось: правило «короткое на языке фразы не трогаем» (защита «5 шт») срабатывало и для en. Теперь при current == en и контексте en короткое исправляется сразу («b» → «и», «rfr» → «как»), кроме одиночной заглавной буквы (plan B). Цена: «e mail» → «у mail». Для ru правило прежнее. Вживую не проверено.
 - 1.9.10 (переходный, подпись «Rasklad Dev»): метка «Аа↑» в строке меню, пока есть новая версия (системные уведомления macOS не разрешает приложению без Team ID: «Notifications are not allowed for this application»). Обновление принимает и свою подпись, и Developer ID команды G28G4FU3Q4 (`developerIDRequirement` в Updater.swift; проверено codesign -R: «Rasklad Dev» и Apple Development отклоняются, OU сертификата Apple Development = G28G4FU3Q4).
 - Переход на Developer ID (решено 2026-12-10): build.sh сам берёт «Developer ID Application» из связки ключей (hardened runtime + timestamp; проверено, что определения словаря и WKWebView работают с runtime), dist подписывает DMG, нотаризует (`notarytool` профиль `rasklad-notary`) и скрепляет. `RASKLAD_SIGN="Rasklad Dev"` — собрать со старой подписью. После перехода права TCC выдаются заново один раз. Потом: системные уведомления о версии, тихое обновление (отдельный пункт, выкл. по умолчанию).
+- 2.0.0: первый выпуск с Developer ID и нотаризацией. Обновление из меню возможно только с 1.9.10; после него права выдаются заново.
+- 2.0.0 выпущен 2026-12-10: нотаризация d4c5321f… Accepted (первая отправка новой команды ~1 ч), DMG скреплён, spctl: Notarized Developer ID. Права после обновления с 1.9.10 вживую ещё не проверены.
 
 ## Файлы
 - `Sources/Layouts.swift` — таблицы RU/EN из системных раскладок (UCKeyTranslate), конвертация.
@@ -80,7 +82,7 @@ Menu bar утилита для macOS, замена Punto Switcher. Swift, без
 - Перенос: `./build.sh dist` → установщик `build/Rasklad.dmg` (универсальный arm64+x86_64, macOS 13+, внутри `Установка.txt` из `INSTALL.txt`). Gatekeeper отвергает (не нотаризовано) — на другом Mac один раз «Всё равно открыть». Установка из DMG проверена на этом Mac 2026-10-21 (с карантинной меткой): Gatekeeper → «Всё равно открыть» → окно настройки → права; после «Мониторинга ввода» macOS перезапускает приложение.
 
 ## Важное
-- Подпись сертификатом «Rasklad Dev» (login keychain) — права TCC переживают пересборку. Без него ad-hoc и права слетают.
+- Подпись с 2.0.0: «Developer ID Application: Dmitrii Kostin (G28G4FU3Q4)» (до 2028-01-09, ключ только в связке «Вход»), hardened runtime, DMG нотаризуется профилем `rasklad-notary` (ключ App Store Connect API B7WPV36VY5). Права TCC привязаны к Team ID и переживают пересборку. «Rasklad Dev» — запасной.
 - Лог `~/Library/Logs/Rasklad.log`; слова пишутся только при `defaults write local.rasklad debug -bool true`.
 - Mac «Russian»: запятая ⇧6, точка ⇧7, ё — `\`.
 
