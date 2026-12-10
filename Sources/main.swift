@@ -177,6 +177,7 @@ final class App: NSObject, NSApplicationDelegate {
         onboarding.onDone = { UserDefaults.standard.set(true, forKey: "onboarded") }
         onboarding.onKeyChange = { [weak self] k in self?.applyKey(k) }
         applyKey(settings.correctionKey)
+        resetStalePermissions()
         if !UserDefaults.standard.bool(forKey: "onboarded") || !AXIsProcessTrusted() || !CGPreflightListenEventAccess() {
             onboarding.show()
         }
@@ -186,6 +187,24 @@ final class App: NSObject, NSApplicationDelegate {
         updater.onChange = { [weak self] in self?.updateUpdateItems() }
         updateUpdateItems()
         if properPath { updater.schedule() } // из образа диска обновлять нечего
+    }
+
+    /// 2.0: подпись сменилась с «Rasklad Dev» на Developer ID. Старые разрешения к новой подписи не подходят,
+    /// но в Настройках Rasklad выглядит включённым, и системный запрос не появляется. Один раз сбрасываем
+    /// свои записи, чтобы окно настройки сразу получило обычный запрос «Разрешить».
+    func resetStalePermissions() {
+        guard !UserDefaults.standard.bool(forKey: "permsResetForDeveloperID") else { return }
+        UserDefaults.standard.set(true, forKey: "permsResetForDeveloperID")
+        guard !AXIsProcessTrusted() || !CGPreflightListenEventAccess(),
+              let id = Bundle.main.bundleIdentifier else { return }
+        for service in ["Accessibility", "ListenEvent"] {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+            p.arguments = ["reset", service, id]
+            try? p.run()
+            p.waitUntilExit()
+            dlog("права: сброшена старая запись \(service) (\(p.terminationStatus))")
+        }
     }
 
     func updateUpdateItems() {
