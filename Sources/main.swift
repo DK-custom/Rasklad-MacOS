@@ -197,6 +197,9 @@ final class App: NSObject, NSApplicationDelegate {
         UserDefaults.standard.set(true, forKey: "permsResetForDeveloperID")
         guard !AXIsProcessTrusted() || !CGPreflightListenEventAccess(),
               let id = Bundle.main.bundleIdentifier else { return }
+        // без записи Rasklad пропадает из списка в Настройках — вернуть его туда может только системный
+        // запрос, поэтому кнопки окна настройки снова должны его показать, а не открывать Настройки
+        ["askedAX", "askedListen"].forEach(UserDefaults.standard.removeObject(forKey:))
         for service in ["Accessibility", "ListenEvent"] {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
