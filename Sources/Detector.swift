@@ -39,8 +39,11 @@ private func wholeCorrection(keys: [Int], current: Lang, _ l: Layouts, context: 
         // («5 шт» не «5 in») — слово неоднозначное, следующее слово на другом языке исправит оба.
         // Русские сокращения, совпадающие с частыми английскими (шт/in, рук/her), без контекста
         // (одна ячейка таблицы) тоже не трогаем; в английской фразе — исправляем.
+        // В английской фразе короткое русское («apple b google» → «и») исправляем сразу: иначе слово
+        // между двумя английскими так и остаётся. Заглавная одиночная буква — имя (plan B, vitamin D).
         if modelCode(typed, other, current, context: context) { return (other, target) }
-        guard shortSwitches(typed, other, current), context != current, context == target || !abbreviation else { return nil }
+        let inOwnPhrase = context == current && !(current == .en && !(letters == 1 && typed.first!.isUppercase))
+        guard shortSwitches(typed, other, current), !inOwnPhrase, context == target || !abbreviation else { return nil }
         return (other, target)
     }
     guard letters >= 2, isWord(other, target), context == target || !abbreviation else { return nil }

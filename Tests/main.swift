@@ -389,6 +389,12 @@ do {
     check(decide("шт", in: .ru, context: .ru), "nil")                             // русская фраза — «шт»
     check(decide("e", in: .en, context: .ru), "у")                                // раскладка не та, что у фразы — исправляем
     check(decide("in", in: .en, context: .ru), "nil")                             // частое английское — никогда
+    // короткое русское посреди английской фразы («apple b google», «API lkz Python») — исправляем
+    check(decide("b", in: .en, context: .en), "и")
+    check(decide("lkz", in: .en, context: .en), "для")
+    check(decide("yt", in: .en, context: .en), "не")
+    check(decide("B", in: .en, context: .en), "nil")                              // plan B, vitamin D — буква-имя
+    check(decide("in", in: .en, context: .en), "nil")
     check(isAmbiguous(keys: ks("шт", .ru), current: .ru, l) ? "да" : "нет", "да")
     check(isAmbiguous(keys: ks("на", .ru), current: .ru, l) ? "да" : "нет", "нет") // частое русское — не сомневаемся
     let p = phraseFix(prev: [ks("шт", .ru)], keys: ks("ерут", .ru), current: .ru, l, context: .ru)
@@ -409,8 +415,9 @@ do {
     check(sp2.map { $0.text } ?? "nil", "in the")
     let sp3 = phraseFix(prev: [ks("Nfr", .en)], keys: ks("rfr", .en), current: .en, l, context: .en)
     check(sp3.map { $0.text } ?? "nil", "Так как")                              // регистр как набран
-    check(phraseFix(prev: [], keys: ks("rfr", .en), current: .en, l, context: .en).map { $0.text } ?? "nil", "nil")
-    check(phraseFix(prev: [ks("ifr", .en)], keys: ks("rfr", .en), current: .en, l, context: .en).map { $0.text } ?? "nil", "nil")
+    // одиночное короткое русское в английской фразе — сразу, не дожидаясь следующего слова
+    check(phraseFix(prev: [], keys: ks("rfr", .en), current: .en, l, context: .en).map { $0.text } ?? "nil", "как")
+    check(phraseFix(prev: [ks("ifr", .en)], keys: ks("rfr", .en), current: .en, l, context: .en).map { $0.text } ?? "nil", "как")
     for p in setPhrases[.ru]!.union(setPhrases[.en]!) {                        // все сочетания — из частых коротких слов
         check(p.split(separator: " ").allSatisfy { w in commonShort.values.contains { $0.contains(String(w)) } } ? "ok" : p, "ok")
     }
