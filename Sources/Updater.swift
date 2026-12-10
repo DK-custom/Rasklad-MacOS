@@ -27,6 +27,13 @@ func isNewerVersion(_ a: String, than b: String) -> Bool {
     return false
 }
 
+/// Подпись Developer ID нашей команды: сертификат Apple (не самодельный), Developer ID Application, Team ID.
+let developerTeamID = "G28G4FU3Q4"
+let developerIDRequirement = """
+    identifier "local.rasklad" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] \
+    and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = "\(developerTeamID)"
+    """
+
 private let releaseDownloads = "/DK-custom/Rasklad-MacOS/releases/download/"
 
 /// Ответ api.github.com/…/releases/latest. DMG — только https://github.com/ из нашего репозитория.
@@ -156,15 +163,16 @@ final class Updater {
         return nil
     }
 
-    /// Новая версия подписана тем же сертификатом: проверяем её по нашему же требованию к подписи
-    /// (designated requirement), во всех архитектурах и вложенном коде.
+    /// Новая версия подписана тем же сертификатом, что и мы (наш designated requirement), или нашим
+    /// Developer ID (переход с самодельного «Rasklad Dev»): во всех архитектурах и вложенном коде.
     private func signedLikeUs(_ app: URL) -> Bool {
-        var me: SecCode?, req: SecRequirement?, code: SecStaticCode?
+        var me: SecCode?, own: SecRequirement?, devID: SecRequirement?, code: SecStaticCode?
         guard SecCodeCopySelf([], &me) == errSecSuccess, let me,
-              SecCodeCopyDesignatedRequirement(me as! SecStaticCode, [], &req) == errSecSuccess, let req,
+              SecCodeCopyDesignatedRequirement(me as! SecStaticCode, [], &own) == errSecSuccess, let own,
+              SecRequirementCreateWithString(developerIDRequirement as CFString, [], &devID) == errSecSuccess, let devID,
               SecStaticCodeCreateWithPath(app as CFURL, [], &code) == errSecSuccess, let code else { return false }
         let flags = SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate | kSecCSCheckNestedCode)
-        return SecStaticCodeCheckValidity(code, flags, req) == errSecSuccess
+        return [own, devID].contains { SecStaticCodeCheckValidity(code, flags, $0) == errSecSuccess }
     }
 
     /// Запустить новую копию и выйти. Вспомогательный процесс («дождись выхода и open») не годится:

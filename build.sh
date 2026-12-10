@@ -27,14 +27,20 @@ done
 lipo -create build/Rasklad-arm64 build/Rasklad-x86_64 -output $APP/Contents/MacOS/Rasklad
 rm build/Rasklad-arm64 build/Rasklad-x86_64
 
-# Постоянный сертификат «Rasklad Dev» сохраняет права между пересборками;
-# без него ad-hoc подпись, и после каждой сборки права надо выдавать заново.
-if security find-identity -p codesigning | grep -q '"Rasklad Dev"'; then
-  codesign --force -s "Rasklad Dev" $APP
+# Подпись: Developer ID (права TCC привязаны к Team ID, Gatekeeper после нотаризации пускает без вопросов),
+# иначе самодельный «Rasklad Dev» (права переживают пересборку), иначе ad-hoc (права слетают).
+# RASKLAD_SIGN="Rasklad Dev" ./build.sh dist — собрать со старой подписью (переходный выпуск).
+SIGN=${RASKLAD_SIGN:-$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)}
+if [[ -z $SIGN ]] && security find-identity -p codesigning | grep -q '"Rasklad Dev"'; then SIGN="Rasklad Dev"; fi
+if [[ $SIGN == "Developer ID"* ]]; then
+  codesign --force --options runtime --timestamp -s "$SIGN" $APP
+elif [[ -n $SIGN ]]; then
+  codesign --force -s "$SIGN" $APP
 else
   codesign --force -s - $APP
-  echo "внимание: нет сертификата «Rasklad Dev», подпись ad-hoc — права слетят"
+  echo "внимание: нет сертификата, подпись ad-hoc — права слетят"
 fi
+echo "подпись: ${SIGN:-ad-hoc}"
 echo "готово: $APP"
 
 if [[ "$1" == dist ]]; then
@@ -47,6 +53,14 @@ if [[ "$1" == dist ]]; then
   cp INSTALL.en.txt "$STAGE/Install.txt"
   hdiutil create -volname Rasklad -srcfolder $STAGE -format UDZO -quiet build/Rasklad.dmg
   rm -rf $STAGE
+  # Нотаризация: профиль в связке ключей создаётся один раз командой
+  # xcrun notarytool store-credentials rasklad-notary --apple-id <почта> --team-id <Team ID>
+  if [[ $SIGN == "Developer ID"* ]]; then
+    codesign --force --timestamp -s "$SIGN" build/Rasklad.dmg
+    xcrun notarytool submit build/Rasklad.dmg --keychain-profile rasklad-notary --wait
+    xcrun stapler staple build/Rasklad.dmg
+    spctl -a -t open --context context:primary-signature -v build/Rasklad.dmg
+  fi
   echo "установщик: build/Rasklad.dmg"
   exit 0
 fi

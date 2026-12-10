@@ -455,7 +455,8 @@ final class App: NSObject, NSApplicationDelegate {
         let missing = [ax ? nil : tr("Универсальный доступ", "Accessibility"), tap ? nil : tr("Мониторинг ввода", "Input Monitoring")].compactMap { $0 }
         permsItem.title = missing.isEmpty ? tr("Права: всё есть", "Permissions: all set") : tr("Нет прав: ", "Missing permissions: ") + missing.joined(separator: ", ")
         permsItem.isHidden = missing.isEmpty
-        status.button?.title = missing.isEmpty ? "Аа" : "Аа⚠︎"
+        // ⚠︎ — нет прав; ↑ — вышла новая версия (системные уведомления Rasklad без Developer ID не разрешены)
+        status.button?.title = "Аа" + (!missing.isEmpty ? "⚠︎" : updater.available != nil ? "↑" : "")
     }
 
     let loginItem = NSMenuItem(title: tr("Запускать при входе", "Open at Login"), action: #selector(toggleLogin), keyEquivalent: "")
