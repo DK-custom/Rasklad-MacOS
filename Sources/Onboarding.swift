@@ -25,6 +25,7 @@ final class Onboarding: NSObject {
     private let footer = NSTextField(wrappingLabelWithString: "")
     private let doneButton = NSButton(title: tr("Готово", "Done"), target: nil, action: nil)
     private var timer: Timer?
+    private var granted = 0 // сколько из двух прав выдано: выдали новое — окно снова вперёд
 
     private final class Row {
         let mark = NSTextField(labelWithString: "")
@@ -69,7 +70,6 @@ final class Onboarding: NSObject {
         super.init()
         window.title = tr("Rasklad — настройка", "Rasklad Setup")
         window.isReleasedWhenClosed = false
-        window.level = .floating // остаётся видимым рядом с окном Настроек
 
         CorrectionKey.allCases.forEach { keyPopup.addItem(withTitle: $0.short.prefix(1).uppercased() + $0.short.dropFirst()) }
         keyPopup.target = self
@@ -148,6 +148,11 @@ final class Onboarding: NSObject {
     func refresh() {
         let s = probe()
         let ready = s.ax && s.listen
+        // окно обычное, не поверх всех: не закрывает Настройки, пока там включают Rasklad.
+        // Право выдано — вернуть окно вперёд со следующим шагом.
+        let now = (s.ax ? 1 : 0) + (s.listen ? 1 : 0)
+        if now > granted, window.isVisible { NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil) }
+        granted = now
         update(rows[0], done: s.ax, active: true)
         update(rows[1], done: s.listen, active: s.ax)
         update(rows[2], done: s.fnOn && s.fnSystemOff, active: ready)
