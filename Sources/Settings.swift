@@ -138,6 +138,17 @@ func shouldRestoreClipboard(current: Int, ours: Int) -> Bool { current == ours }
 let debugWords = UserDefaults.standard.bool(forKey: "debug")
 let logURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Rasklad.log")
 
+/// Журнал для сверки (раз в неделю): только события со словами — автозамена, отмена (неверная замена),
+/// ручной перенабор (пропущенная замена). Пишется при `defaults write local.rasklad debug -bool true`.
+let wordsLogURL = logURL.deletingLastPathComponent().appendingPathComponent("Rasklad-words.log")
+func wlog(_ s: String) {
+    guard debugWords else { return }
+    rotateLog(wordsLogURL, limit: 5_000_000)
+    let line = Data("\(Date()) \(s)\n".utf8)
+    if let h = try? FileHandle(forWritingTo: wordsLogURL) { h.seekToEndOfFile(); h.write(line); try? h.close() }
+    else { try? line.write(to: wordsLogURL) }
+}
+
 func dlog(_ s: String) {
     rotateLog(logURL, limit: 1_000_000)
     let line = Data("\(Date()) \(s)\n".utf8)
