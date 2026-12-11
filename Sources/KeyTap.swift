@@ -172,7 +172,6 @@ final class KeyTap {
         }
         let tail = typing.punctAfter // знак через ⌃⌥ после слова — уже в поле: стереть и вернуть как набран
         if !tail.isEmpty, let r = result { result = (r.erase + tail.count, r.text + tail, r.typed + tail, r.target) }
-        if debugWords { dlog("слово cur=\(cur) typed=\(typed) fix=\(result?.text ?? "nil")") }
         guard let result else {
             let ambiguous = isAmbiguous(keys: keys, current: cur, layouts)
             return (phraseLangAfter(fixed: nil, current: cur, ambiguous: ambiguous), ambiguous)
@@ -188,6 +187,7 @@ final class KeyTap {
         if caseFixed, capsLock() { setCapsLock(false) } // Caps Lock включили случайно — выключаем
         lastFix = (result.typed, cur, result.text)
         retype(erase: result.erase, with: result.text + " ", switchTo: result.target) // erase включает набранный пробел
+        wlog("авто \(frontAppID() ?? "?"): \(result.typed) → \(result.text)")
         onFix(result.typed, result.text)
         return (result.target, false)
     }
@@ -217,6 +217,7 @@ final class KeyTap {
         retype(erase: f.text.count + 1, with: f.typed + " ", switchTo: f.from)
         typing.phraseLang = f.from
         let remember = undoMemory.undo(f.typed)
+        wlog("отмена \(frontAppID() ?? "?"): \(f.text) → \(f.typed)\(remember ? " (в исключения)" : "")")
         if remember { settings.addException(f.typed) }
         onUndo(f.typed, remember)
         dlog(remember ? "отмена автозамены, слово добавлено в исключения" : "отмена автозамены")
@@ -229,6 +230,7 @@ final class KeyTap {
         let other = text(keys, layouts.chars(cur.other))
         guard other.count == keys.count else { return false }
         retype(erase: keys.count, with: other, switchTo: cur.other)
+        wlog("вручную, слово \(frontAppID() ?? "?"): \(text(keys, layouts.chars(cur))) → \(other)")
         return true
     }
 
@@ -243,6 +245,8 @@ final class KeyTap {
         retype(erase: r.erase, with: r.text + " ", switchTo: r.target)
         typing.lastWordConverted(to: r.target)
         dlog("предыдущее слово перенабрано в \(r.target)")
+        let typed = String(zip(w.keys, w.langs).compactMap { k, l in l.flatMap { char(k, layouts.chars($0)) } })
+        wlog("вручную, предыдущее \(frontAppID() ?? "?"): \(typed) → \(r.text)")
         return true
     }
 

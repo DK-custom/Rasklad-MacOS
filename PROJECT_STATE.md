@@ -86,6 +86,7 @@ Menu bar утилита для macOS, замена Punto Switcher. Swift, без
 ## Важное
 - Подпись с 2.0.0: «Developer ID Application: Dmitrii Kostin (G28G4FU3Q4)» (до 2028-01-09, ключ только в связке «Вход»), hardened runtime, DMG нотаризуется профилем `rasklad-notary` (ключ App Store Connect API B7WPV36VY5). Права TCC привязаны к Team ID и переживают пересборку. «Rasklad Dev» — запасной.
 - Лог `~/Library/Logs/Rasklad.log`; слова пишутся только при `defaults write local.rasklad debug -bool true`.
+- Сверка раз в неделю (с 2026-12-11, debug включён): `~/Library/Logs/Rasklad-words.log` (до 5 МБ, затем .old) — «авто app: typed → fixed», «отмена app: fixed → typed» (неверная замена), «вручную, слово/предыдущее app: typed → converted» (пропущенная замена). Порядок: сгруппировать отмены и ручные перенаборы, повторяющиеся — тест в Tests/main.swift, затем правило; разовые слова — в исключения или пропустить. Каждое набранное слово больше не пишется.
 - Mac «Russian»: запятая ⇧6, точка ⇧7, ё — `\`.
 
 - Подпись проверена: после пересборки права сохранились (2026-10-21).
