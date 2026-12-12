@@ -653,3 +653,97 @@ func modifiedPunct(code: Int, flags: UInt64, _ enChars: [Int: Character]) -> Cha
           let ch = enChars[code * 2 + (flags & shift != 0 ? 1 : 0)], closingPunctuation.contains(ch) else { return nil }
     return ch
 }
+
+/// Выученная замена: слово, которое вы перенабрали клавишей исправления после такого-то слова.
+/// `count` — сколько раз так исправляли (1 — наблюдение, 2 и больше — правило); `prev` — предыдущее
+/// слово (`phraseContext`), пусто — начало фразы.
+struct LearnedRule: Equatable {
+    var count: Int
+    var target: Lang
+    var prev: String
+    var typed: String
+    var fixed: String
+}
+
+/// Файл learned.txt: строка «число<Tab>язык<Tab>предыдущее слово<Tab>набрано → стало», «^» — начало фразы.
+/// Правило действует в своём окружении; замена, выученная в трёх разных окружениях, — везде.
+struct LearnedRules {
+    private(set) var rules: [LearnedRule] = []
+
+    init() {}
+
+    init(text: String) {
+        for line in text.split(separator: "\n") where !line.hasPrefix("#") {
+            let p = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+            guard p.count == 4, let n = Int(p[0]), n > 0, let lang = Lang(rawValue: p[1]) else { continue }
+            let pair = p[3].components(separatedBy: " → ")
+            guard pair.count == 2, !pair[0].isEmpty, !pair[1].isEmpty else { continue }
+            rules.append(LearnedRule(count: n, target: lang, prev: p[2] == "^" ? "" : p[2], typed: pair[0], fixed: pair[1]))
+        }
+    }
+
+    var text: String {
+        tr("# Выученные замены: число исправлений, язык, предыдущее слово (^ — начало фразы), набрано → стало.\n"
+           + "# С двух исправлений замена делается сама; строку можно удалить.\n",
+           "# Learned replacements: times corrected, language, previous word (^ = start of phrase), typed → result.\n"
+           + "# From two corrections on, the replacement is automatic; delete a line to forget it.\n")
+        + rules.map { "\($0.count)\t\($0.target.rawValue)\t\($0.prev.isEmpty ? "^" : $0.prev)\t\($0.typed) → \($0.fixed)\n" }.joined()
+    }
+
+    private func index(_ typed: String, _ target: Lang, _ prev: String) -> Int? {
+        rules.firstIndex { $0.typed == typed && $0.target == target && $0.prev == prev }
+    }
+
+    mutating func observe(typed: String, fixed: String, target: Lang, prev: String) {
+        let t = typed.lowercased()
+        if let i = index(t, target, prev) { rules[i].count += 1 }
+        else { rules.append(LearnedRule(count: 1, target: target, prev: prev, typed: t, fixed: fixed.lowercased())) }
+    }
+
+    /// Минус одно исправление; ноль — запись удаляется.
+    mutating func forget(typed: String, target: Lang, prev: String) {
+        guard let i = index(typed.lowercased(), target, prev) else { return }
+        rules[i].count -= 1
+        if rules[i].count <= 0 { rules.remove(at: i) }
+    }
+
+    func matches(typed: String, target: Lang, prev: String) -> Bool {
+        let t = typed.lowercased()
+        let same = rules.filter { $0.typed == t && $0.target == target }
+        return same.contains { $0.prev == prev && $0.count >= 2 } || Set(same.map(\.prev)).count >= 3
+    }
+
+    /// Есть ли вообще записи для этого слова — чтобы не считать окружение (проверка орфографии) зря.
+    func knows(typed: String, target: Lang) -> Bool {
+        let t = typed.lowercased()
+        return rules.contains { $0.typed == t && $0.target == target }
+    }
+}
+
+/// Слово перед текущим в недавнем тексте: отбросить `skipping` последних символов (текущее слово, пробел),
+/// дальше нужен пробел и перед ним слово. Знак, новая строка, начало текста — начало фразы (пусто).
+/// В слово входят и клавиши, дающие буквы в русской раскладке ([ ] ' ` ;), но не , и . — это обычно знаки.
+func previousWord(in recent: String, skipping: Int) -> String {
+    var s = Substring(recent).dropLast(skipping)
+    guard s.last == " " else { return "" }
+    s.removeLast()
+    let run = s.reversed().prefix { $0.isLetter || $0.isNumber || "[]'`;".contains($0) }
+    return String(run.reversed())
+}
+
+/// Окружение не зависит от раскладки: «фззду» и «apple» — одно и то же «apple». Читаем клавиши в обеих
+/// раскладках и берём то, что слово (русское, если английского прочтения нет), иначе английское прочтение.
+func phraseContext(_ word: String, _ l: Layouts) -> String {
+    let w = word.lowercased()
+    guard !w.isEmpty else { return "" }
+    let inv = { (lang: Lang) in Dictionary(l.chars(lang).map { ($1, $0) }, uniquingKeysWith: min) }
+    let en = inv(.en), ru = inv(.ru)
+    let keys = w.compactMap { ch -> Int? in
+        guard let idx = en[ch] ?? ru[ch] else { return nil }
+        return encodeKey(code: idx / 2, shift: idx % 2 == 1, caps: false)
+    }
+    guard keys.count == w.count else { return w }
+    let enText = text(keys, l.chars(.en)), ruText = text(keys, l.chars(.ru))
+    if isWord(enText, .en) { return enText }
+    return isWord(ruText, .ru) ? ruText : enText
+}

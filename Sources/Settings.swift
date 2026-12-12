@@ -68,6 +68,21 @@ final class Settings {
         if let h = try? FileHandle(forWritingTo: wordsURL) { h.seekToEndOfFile(); h.write(line); try? h.close() }
     }
 
+    let learnedURL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/Rasklad/learned.txt")
+
+    /// Читается на каждом слове, как исключения: правки файла подхватываются сразу.
+    func learnedRules() -> LearnedRules {
+        LearnedRules(text: (try? String(contentsOf: learnedURL, encoding: .utf8)) ?? "")
+    }
+
+    func updateLearned(_ change: (inout LearnedRules) -> Void) {
+        var r = learnedRules()
+        change(&r)
+        try? FileManager.default.createDirectory(at: learnedURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? Data(r.text.utf8).write(to: learnedURL, options: .atomic)
+    }
+
     func ensureWordsFile() {
         guard !FileManager.default.fileExists(atPath: wordsURL.path) else { return }
         try? FileManager.default.createDirectory(at: wordsURL.deletingLastPathComponent(), withIntermediateDirectories: true)

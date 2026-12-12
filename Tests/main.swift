@@ -726,4 +726,44 @@ check(isOtherForm("wierd", "weird") ? "форма" : "опечатка", "опе
 check(isOtherForm("thsi", "this") ? "форма" : "опечатка", "опечатка")
 check(isOtherForm("becaus", "because") ? "форма" : "опечатка", "опечатка")
 
+// Выученные замены: два ручных перенабора в одном окружении — правило; в трёх окружениях — везде
+do {
+    var r = LearnedRules()
+    r.observe(typed: "b", fixed: "и", target: .ru, prev: "claude")
+    check(r.matches(typed: "b", target: .ru, prev: "claude") ? "да" : "нет", "нет")      // одно наблюдение — ещё нет
+    r.observe(typed: "B", fixed: "И", target: .ru, prev: "claude")                       // регистр не важен
+    check(r.matches(typed: "b", target: .ru, prev: "claude") ? "да" : "нет", "да")
+    check(r.matches(typed: "b", target: .ru, prev: "plan") ? "да" : "нет", "нет")        // другое окружение
+    check(r.matches(typed: "b", target: .en, prev: "claude") ? "да" : "нет", "нет")
+    r.observe(typed: "b", fixed: "и", target: .ru, prev: "api")
+    r.observe(typed: "b", fixed: "и", target: .ru, prev: "")                              // начало фразы
+    check(r.matches(typed: "b", target: .ru, prev: "plan") ? "да" : "нет", "да")         // три окружения — везде
+    r.forget(typed: "b", target: .ru, prev: "api")
+    check(r.matches(typed: "b", target: .ru, prev: "plan") ? "да" : "нет", "нет")        // наблюдение отозвано
+    check(r.matches(typed: "b", target: .ru, prev: "claude") ? "да" : "нет", "да")
+    r.forget(typed: "b", target: .ru, prev: "claude")                                    // отмена правила — минус очко
+    check(r.matches(typed: "b", target: .ru, prev: "claude") ? "да" : "нет", "нет")
+    // файл: читается то, что записано; комментарии и мусор пропускаются
+    let file = r.text
+    check(file.contains("1\tru\tclaude\tb → и") ? "да" : file, "да")
+    check(file.contains("1\tru\t^\tb → и") ? "да" : file, "да")
+    let back = LearnedRules(text: file + "мусор\n# комментарий\n2\ten\tthe\tшт → in\n")
+    check(back.matches(typed: "шт", target: .en, prev: "the") ? "да" : "нет", "да")
+    check("\(back.rules.count)", "3")
+    r.forget(typed: "b", target: .ru, prev: "claude")
+    check(r.rules.contains { $0.prev == "claude" } ? "есть" : "нет", "нет")             // ноль очков — запись удалена
+}
+// предыдущее слово фразы: перед текущим (или перед только что законченным и пробелом)
+check(previousWord(in: "hello Claude b", skipping: 1), "Claude")
+check(previousWord(in: "hello Claude b ", skipping: 2), "Claude")
+check(previousWord(in: "b", skipping: 1), "")
+check(previousWord(in: "end.\nb", skipping: 1), "")                                     // новая строка — начало фразы
+check(previousWord(in: "так, b", skipping: 1), "")                                       // знак рвёт окружение
+// окружение не зависит от раскладки, в которой набрано предыдущее слово
+check(phraseContext("фззду", l), "apple")
+check(phraseContext("apple", l), "apple")
+check(phraseContext("nfr", l), "так")
+check(phraseContext("Claude", l), "claude")
+check(phraseContext("", l), "")
+
 print("all ok, map size en→ru:", l.enToRu.count)
