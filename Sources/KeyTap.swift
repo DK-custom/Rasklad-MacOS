@@ -25,7 +25,12 @@ final class KeyTap {
     private var keys: [Int] { typing.keys }
     private var lastSkip: String?
     private var lastAppPair: String?
-    private var lastFix: (typed: String, from: Lang, text: String)? // для отмены, живёт до следующей клавиши
+    private var lastFix: (typed: String, from: Lang, text: String, learned: LearnedKey?)? // для отмены, до следующей клавиши
+    /// Выученные замены. Наблюдение — ручной перенабор целого слова; повторное нажатие на том же слове его отзывает.
+    typealias LearnedKey = (typed: String, target: Lang, prev: String)
+    private var lastObserved: LearnedKey?
+    /// Слово перенабрали посреди набора: учтём на пробеле, если после этого букв не добавили (иначе — часть слова).
+    private var pendingObserve: (key: LearnedKey, fixed: String, length: Int)?
     private var lastPunctFix: Character? // знак, придвинутый к слову (убран пробел перед ним), — для отмены
     var correctionKey: CorrectionKey = .rightOption { didSet { ropt = correctionKey.tap } }
     private var ropt = ModifierTap.rightOption, fnPress = FnPress()
@@ -68,6 +73,8 @@ final class KeyTap {
         if IsSecureEventInputEnabled() || secureAppIDs.contains(frontAppID() ?? "") {
             typing.reset()
             lastFix = nil
+            lastObserved = nil
+            pendingObserve = nil
             ropt.other()
             let code = Int(e.getIntegerValueField(.keyboardEventKeycode))
             fnEvent(type == .flagsChanged ? fnPress.flagsChanged(code: code, flags: e.flags.rawValue) : fnPress.other())
@@ -86,8 +93,9 @@ final class KeyTap {
         fnEvent(fnPress.other())
         lastFix = nil
         lastPunctFix = nil
+        lastObserved = nil
         onActivity(type != .keyDown)
-        guard type == .keyDown else { typing.reset(); return } // клик мышью — курсор мог уйти
+        guard type == .keyDown else { typing.reset(); pendingObserve = nil; return } // клик мышью — курсор мог уйти
 
         let f = e.flags
         let k = encodeKey(code: code, shift: f.contains(.maskShift), caps: f.contains(.maskAlphaShift))
@@ -103,7 +111,7 @@ final class KeyTap {
         if typing.keyDown(code: code, key: k, char: ch, modified: modified, lang: lang) == .wordEnd {
             let (lang, ambiguous) = check()
             typing.endWord(lang: lang, ambiguous: ambiguous)
-        }
+        } else if keys.isEmpty { pendingObserve = nil } // слово стёрли или сбросили — учитывать нечего
     }
 
     private func fnEvent(_ e: FnPress.Event?) {
@@ -147,6 +155,8 @@ final class KeyTap {
         if isAbbreviation(typed, cur), afterNumber(typing.recent) { return (nil, false) }
         let words = settings.exceptionWords()
         var result: (erase: Int, text: String, typed: String, target: Lang)?
+        var learned: LearnedKey?
+        observePending()
         if Set(typing.langs.compactMap { $0 }).count > 1 {
             // слово начали в одной раскладке, закончили в другой — читаем клавиши целиком в каждой
             if settings.autoSwitch, let m = mixedFix(keys: keys, langs: typing.langs, layouts, context: typing.phraseLang),
@@ -154,6 +164,9 @@ final class KeyTap {
                 result = (keys.count + 1, m.text, m.typed, m.target)
             }
             typed = String(zip(keys, typing.langs).compactMap { k, l in l.flatMap { char(k, layouts.chars($0)) } })
+        } else if settings.autoSwitch, let r = learnedFix(cur) {
+            result = (keys.count + 1, text(keys, layouts.chars(cur.other)), typed, cur.other)
+            learned = r
         } else if settings.autoSwitch,
            let fix = phraseFix(prev: typing.ambiguousPrev, keys: keys, current: cur, layouts, context: typing.phraseLang) {
             if !isException(typed: typed, other: text(keys, layouts.chars(fix.target)), words) { result = fix }
@@ -185,7 +198,7 @@ final class KeyTap {
             return (nil, false)
         }
         if caseFixed, capsLock() { setCapsLock(false) } // Caps Lock включили случайно — выключаем
-        lastFix = (result.typed, cur, result.text)
+        lastFix = (result.typed, cur, result.text, learned)
         retype(erase: result.erase, with: result.text + " ", switchTo: result.target) // erase включает набранный пробел
         wlog("авто \(frontAppID() ?? "?"): \(result.typed) → \(result.text)")
         onFix(result.typed, result.text)
@@ -216,6 +229,13 @@ final class KeyTap {
         lastFix = nil
         retype(erase: f.text.count + 1, with: f.typed + " ", switchTo: f.from)
         typing.phraseLang = f.from
+        if let k = f.learned {   // отменили выученную замену — минус одно исправление, в исключения не пишем
+            settings.updateLearned { $0.forget(typed: k.typed, target: k.target, prev: k.prev) }
+            wlog("отмена выученной \(frontAppID() ?? "?"): \(f.text) → \(f.typed)")
+            onUndo(f.typed, false)
+            dlog("отмена выученной замены")
+            return true
+        }
         let remember = undoMemory.undo(f.typed)
         wlog("отмена \(frontAppID() ?? "?"): \(f.text) → \(f.typed)\(remember ? " (в исключения)" : "")")
         if remember { settings.addException(f.typed) }
@@ -230,6 +250,9 @@ final class KeyTap {
         let other = text(keys, layouts.chars(cur.other))
         guard other.count == keys.count else { return false }
         retype(erase: keys.count, with: other, switchTo: cur.other)
+        lastObserved = nil
+        let prev = phraseContext(previousWord(in: typing.recent, skipping: keys.count + typing.punctAfter.count), layouts)
+        pendingObserve = ((text(keys, layouts.chars(cur)).lowercased(), cur.other, prev), other, keys.count)
         wlog("вручную, слово \(frontAppID() ?? "?"): \(text(keys, layouts.chars(cur))) → \(other)")
         return true
     }
@@ -247,7 +270,33 @@ final class KeyTap {
         dlog("предыдущее слово перенабрано в \(r.target)")
         let typed = String(zip(w.keys, w.langs).compactMap { k, l in l.flatMap { char(k, layouts.chars($0)) } })
         wlog("вручную, предыдущее \(frontAppID() ?? "?"): \(typed) → \(r.text)")
+        if let k = lastObserved {   // второе нажатие вернуло слово обратно — наблюдение не в счёт
+            settings.updateLearned { $0.forget(typed: k.typed, target: k.target, prev: k.prev) }
+            lastObserved = nil
+        } else {
+            let prev = phraseContext(previousWord(in: typing.recent, skipping: w.keys.count + 1), layouts)
+            let k: LearnedKey = (typed.lowercased(), r.target, prev)
+            settings.updateLearned { $0.observe(typed: k.typed, fixed: r.text, target: k.target, prev: k.prev) }
+            lastObserved = k
+        }
         return true
+    }
+
+    /// Выученная замена для текущего слова: правило есть, и окружение (предыдущее слово) совпало.
+    private func learnedFix(_ cur: Lang) -> LearnedKey? {
+        let typed = text(keys, layouts.chars(cur)), rules = settings.learnedRules()
+        guard rules.knows(typed: typed, target: cur.other) else { return nil }
+        let prev = phraseContext(previousWord(in: typing.recent, skipping: keys.count + typing.punctAfter.count), layouts)
+        return rules.matches(typed: typed, target: cur.other, prev: prev) ? (typed.lowercased(), cur.other, prev) : nil
+    }
+
+    /// На пробеле: слово, перенабранное посреди набора, учитываем, если после перенабора букв не добавили.
+    private func observePending() {
+        defer { pendingObserve = nil }
+        lastObserved = nil
+        guard let p = pendingObserve, p.length == keys.count else { return }
+        settings.updateLearned { $0.observe(typed: p.key.typed, fixed: p.fixed, target: p.key.target, prev: p.key.prev) }
+        lastObserved = p.key
     }
 
     private func retype(erase: Int, with text: String, switchTo lang: Lang) {

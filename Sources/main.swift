@@ -365,6 +365,11 @@ final class App: NSObject, NSApplicationDelegate {
         done.runModal()
     }
 
+    @objc func openLearned() {
+        if !FileManager.default.fileExists(atPath: settings.learnedURL.path) { settings.updateLearned { _ in } }
+        NSWorkspace.shared.open(settings.learnedURL)
+    }
+
     @objc func openWords() {
         settings.ensureWordsFile()
         NSWorkspace.shared.open(settings.wordsURL)
@@ -414,6 +419,7 @@ final class App: NSObject, NSApplicationDelegate {
 
         header(tr("Слова", "Words"))
         item(tr("Исключения слов…", "Word Exceptions…"), #selector(openWords))
+        item(tr("Выученные замены…", "Learned Replacements…"), #selector(openLearned))
         item(tr("Забыть выученное слово…", "Forget Learned Word…"), #selector(forgetWord))
 
         // справка о клавише исправления — неактивные строки
