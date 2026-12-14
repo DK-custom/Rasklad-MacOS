@@ -30,7 +30,7 @@ func correction(keys: [Int], current: Lang, _ l: Layouts, context: Lang? = nil) 
 private func wholeCorrection(keys: [Int], current: Lang, _ l: Layouts, context: Lang?) -> (text: String, target: Lang)? {
     let target = current.other
     let typed = text(keys, l.chars(current))
-    let other = text(keys, l.chars(target))
+    var other = text(keys, l.chars(target))
     guard typed.count == keys.count, other.count == keys.count else { return nil }
     let letters = max(other.filter(\.isLetter).count, typed.filter(\.isLetter).count)
     let abbreviation = isAbbreviation(typed, current)
@@ -46,9 +46,30 @@ private func wholeCorrection(keys: [Int], current: Lang, _ l: Layouts, context: 
         guard shortSwitches(typed, other, current), !inOwnPhrase, context == target || !abbreviation else { return nil }
         return (other, target)
     }
+    // «github» для проверки не слово, а «GitHub» — слово: берём написание, которое она предлагает
+    if letters >= 4, !isWord(other, target), !isWord(typed, current), let c = caseOnlyWord(other, target) { other = c }
     guard letters >= 2, isWord(other, target), context == target || !abbreviation else { return nil }
     if !isWord(typed, current) { return (other, target) }
     return context == target && letters >= 3 ? (other, target) : nil
+}
+
+/// Слово, которое проверка орфографии знает только в другом регистре: «github» → «GitHub».
+func caseOnlyWord(_ word: String, _ lang: Lang) -> String? {
+    guard let c = NSSpellChecker.shared.correction(
+        forWordRange: NSRange(location: 0, length: (word as NSString).length), in: word,
+        language: lang.rawValue, inSpellDocumentWithTag: 0),
+          c != word, c.lowercased() == word.lowercased(), isWord(c, lang) else { return nil }
+    return c
+}
+
+/// Обычное слово языка: короткие (до 3 букв) — по спискам частых, длинные — по проверке орфографии.
+func plainWord(_ word: String, _ lang: Lang) -> Bool {
+    word.filter(\.isLetter).count <= 3 ? commonShort[lang]!.contains(word.lowercased()) : isWord(word, lang)
+}
+
+/// Длина слова без знаков в конце: «github.» — 6.
+func wordLength(_ typed: String) -> Int {
+    typed.count - typed.reversed().prefix { ",.;:!?".contains($0) }.count
 }
 
 /// Табличные сокращения и единицы: без английского контекста не меняем ни раскладку («шт» — in,
@@ -290,7 +311,7 @@ func text(_ keys: [Int], _ chars: [Int: Character]) -> String { String(keys.comp
 /// одиночные буквы, сокращения и редкие формы (z, шт, иге, tot), поэтому решаем по этим спискам.
 let commonShort: [Lang: Set<String>] = [
     .ru: Set("""
-        я в и с к у о а не на по за из от до об во со ко то он мы вы ты она оно они как так что где кто
+        я в и с к у о а не на ок по за из от до об во со ко то он мы вы ты она оно они как так что где кто
         чем там тут вот уже еще ещё был это его её ее мне вам нам все всё вся всю для при про над под без
         или да нет ну ли же бы два три раз сам мой моя мою мои наш ваш их ему ей им нас вас эта эти эту
         тот той чей чья чьё дом год час день кот лес мир сон дал дай иди
@@ -707,9 +728,12 @@ struct LearnedRules {
         if rules[i].count <= 0 { rules.remove(at: i) }
     }
 
+    /// Набранное не слово своего языка («зк», «пшерги») — правило с первого исправления и в любом окружении:
+    /// ошибиться почти негде. Настоящее слово («нам» / yfv) — два исправления в одном окружении или три окружения.
     func matches(typed: String, target: Lang, prev: String) -> Bool {
         let t = typed.lowercased()
         let same = rules.filter { $0.typed == t && $0.target == target }
+        if !same.isEmpty, t.count >= 2, !plainWord(t, target.other) { return true }
         return same.contains { $0.prev == prev && $0.count >= 2 } || Set(same.map(\.prev)).count >= 3
     }
 
@@ -732,7 +756,8 @@ func previousWord(in recent: String, skipping: Int) -> String {
 }
 
 /// Окружение не зависит от раскладки: «фззду» и «apple» — одно и то же «apple». Читаем клавиши в обеих
-/// раскладках и берём то, что слово (русское, если английского прочтения нет), иначе английское прочтение.
+/// раскладках и берём то, что слово: сначала в алфавите, которым набрано («в», не «d»), иначе английское прочтение.
+/// Короткие решаем по спискам частых слов: одиночные буквы проверка орфографии принимает все.
 func phraseContext(_ word: String, _ l: Layouts) -> String {
     let w = word.lowercased()
     guard !w.isEmpty else { return "" }
@@ -744,6 +769,9 @@ func phraseContext(_ word: String, _ l: Layouts) -> String {
     }
     guard keys.count == w.count else { return w }
     let enText = text(keys, l.chars(.en)), ruText = text(keys, l.chars(.ru))
-    if isWord(enText, .en) { return enText }
-    return isWord(ruText, .ru) ? ruText : enText
+    let ownRu = w.contains { ("а"..."я").contains($0) || $0 == "ё" }
+    for (t, lang) in ownRu ? [(ruText, Lang.ru), (enText, .en)] : [(enText, .en), (ruText, .ru)] where plainWord(t, lang) {
+        return t
+    }
+    return enText
 }

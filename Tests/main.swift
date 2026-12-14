@@ -765,5 +765,30 @@ check(phraseContext("apple", l), "apple")
 check(phraseContext("nfr", l), "так")
 check(phraseContext("Claude", l), "claude")
 check(phraseContext("", l), "")
+check(phraseContext("в", l), "в")                                                      // не «d»
+check(phraseContext("и", l), "и")
+check(phraseContext("b", l), "и")                                                      // та же клавиша — то же окружение
+check(phraseContext("a", l), "a")
+
+// 2.1.1: набранное не слово своего языка — правило с первого исправления, в любом окружении
+do {
+    var r = LearnedRules()
+    r.observe(typed: "зк", fixed: "pr", target: .en, prev: "сделай")
+    check(r.matches(typed: "зк", target: .en, prev: "") ? "да" : "нет", "да")
+    r.observe(typed: "пшерги", fixed: "github", target: .en, prev: "")
+    check(r.matches(typed: "пшерги", target: .en, prev: "в") ? "да" : "нет", "да")
+    r.observe(typed: "нам", fixed: "yfv", target: .en, prev: "")                          // «нам» — слово: нужны два
+    check(r.matches(typed: "нам", target: .en, prev: "") ? "да" : "нет", "нет")
+    r.observe(typed: "d", fixed: "в", target: .ru, prev: "")                              // одна буква — как раньше
+    check(r.matches(typed: "d", target: .ru, prev: "x") ? "да" : "нет", "нет")
+}
+// ручной перенабор засчитывается и со знаком в конце
+check("\(wordLength("github."))", "6")
+check("\(wordLength("pr!?"))", "2")
+check("\(wordLength("pr"))", "2")
+// регистр по проверке орфографии и «ок»
+check(decide("пшерги", in: .ru), "GitHub")
+check(decide("jr", in: .en), "ок")
+check(decide("ok", in: .en), "nil")
 
 print("all ok, map size en→ru:", l.enToRu.count)

@@ -108,6 +108,8 @@ final class KeyTap {
         let punct = typedChar.flatMap { spaceBeforePunct(recent: typing.recent, char: $0) ? $0 : nil }
         defer { if let punct, let lang { fixSpaceBeforePunct(punct, lang) } }
         if let mp = modPunct { typing.punctTyped(mp); return }
+        // Enter, Tab: слово закончено без пробела («пшерги» → «github» в конце сообщения) — перенабор тоже в счёт
+        if (code == 36 || code == 48), !modified, pendingObserve != nil, observeAllowed() { observePending() }
         if typing.keyDown(code: code, key: k, char: ch, modified: modified, lang: lang) == .wordEnd {
             let (lang, ambiguous) = check()
             typing.endWord(lang: lang, ambiguous: ambiguous)
@@ -151,12 +153,12 @@ final class KeyTap {
         }
         if why != nil { return (nil, false) }
         var typed = text(keys, layouts.chars(cur))
+        observePending()
         // «5 шт», «12,5 кг»: сокращение после числа — не трогаем при любом языке фразы и язык не меняем
         if isAbbreviation(typed, cur), afterNumber(typing.recent) { return (nil, false) }
         let words = settings.exceptionWords()
         var result: (erase: Int, text: String, typed: String, target: Lang)?
         var learned: LearnedKey?
-        observePending()
         if Set(typing.langs.compactMap { $0 }).count > 1 {
             // слово начали в одной раскладке, закончили в другой — читаем клавиши целиком в каждой
             if settings.autoSwitch, let m = mixedFix(keys: keys, langs: typing.langs, layouts, context: typing.phraseLang),
@@ -290,11 +292,20 @@ final class KeyTap {
         return rules.matches(typed: typed, target: cur.other, prev: prev) ? (typed.lowercased(), cur.other, prev) : nil
     }
 
-    /// На пробеле: слово, перенабранное посреди набора, учитываем, если после перенабора букв не добавили.
+    /// Учиться можно: приложение не исключено и курсор не в коде.
+    private func observeAllowed() -> Bool {
+        let ids = [inputApp(fresh: true)?.bundleIdentifier, NSWorkspace.shared.frontmostApplication?.bundleIdentifier]
+        return !anyExcluded(ids, excluded: settings.excludedApps, allowed: settings.allowedApps)
+            && !(settings.protectCode && codeReason() != nil)
+    }
+
+    /// На конце слова: слово, перенабранное посреди набора, учитываем, если после перенабора букв не добавили
+    /// (знаки в конце — «github.» — не в счёт).
     private func observePending() {
         defer { pendingObserve = nil }
         lastObserved = nil
-        guard let p = pendingObserve, p.length == keys.count else { return }
+        guard let p = pendingObserve, let cur = layouts.current(),
+              p.length == wordLength(text(keys, layouts.chars(cur))) else { return }
         settings.updateLearned { $0.observe(typed: p.key.typed, fixed: p.fixed, target: p.key.target, prev: p.key.prev) }
         lastObserved = p.key
     }
