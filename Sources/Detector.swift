@@ -19,12 +19,26 @@ func correction(keys: [Int], current: Lang, _ l: Layouts, context: Lang? = nil) 
     // целиком («j,» → «об», «uhb,» → «гриб»), иначе сначала слово без знака; знак — как набран.
     let typed = text(keys, l.chars(current))
     let tail = typed.reversed().prefix { ",.;:!?".contains($0) }.count
-    let whole = { wholeCorrection(keys: keys, current: current, l, context: context) }
+    let whole = { wholeCorrection(keys: keys, current: current, l, context: context)
+        ?? gluedCorrection(keys: keys, current: current, l) }
     guard typed.count == keys.count, tail > 0, tail < keys.count else { return whole() }
     let core = { wholeCorrection(keys: Array(keys.dropLast(tail)), current: current, l, context: context)
         .map { ($0.text + typed.suffix(tail), $0.target) } }
     return text(Array(keys.suffix(tail)), l.chars(current.other)).allSatisfy(\.isLetter)
         ? whole() ?? core() : core() ?? whole()
+}
+
+/// Пробел пропущен, а русское слово начато с клавиши знака: «git,eltn» — «git» и «,eltn» (будет).
+/// Слева — английское слово, справа в русской раскладке — русское; иначе nil (hello,world — опечатка пробела).
+func gluedCorrection(keys: [Int], current: Lang, _ l: Layouts) -> (text: String, target: Lang)? {
+    guard current == .en else { return nil }
+    let t = Array(text(keys, l.chars(.en))), o = Array(text(keys, l.chars(.ru)))
+    guard t.count == keys.count, o.count == keys.count,
+          let i = t.indices.first(where: { !t[$0].isLetter }), i >= 2, o[i].isLetter else { return nil }
+    let left = String(t[..<i]), right = String(o[i...])
+    guard left.allSatisfy(\.isLetter), right.count >= 3, right.allSatisfy(\.isLetter),
+          isWord(left, .en) || personalWords.knows(left, .en), plainWord(right, .ru) else { return nil }
+    return (left + " " + right, .ru)
 }
 
 private func wholeCorrection(keys: [Int], current: Lang, _ l: Layouts, context: Lang?) -> (text: String, target: Lang)? {
@@ -42,10 +56,15 @@ private func wholeCorrection(keys: [Int], current: Lang, _ l: Layouts, context: 
         // В английской фразе короткое русское («apple b google» → «и») исправляем сразу: иначе слово
         // между двумя английскими так и остаётся. Заглавная одиночная буква — имя (plan B, vitamin D).
         if modelCode(typed, other, current, context: context) { return (other, target) }
+        let t = typed.lowercased(), o = other.lowercased()
+        if personalWords.knows(t, current) { return nil }                        // своё слово пользователя
+        if personalWords.knows(o, target), !commonShort[current]!.contains(t), !abbreviation { return (other, target) }
         let inOwnPhrase = context == current && !(current == .en && !(letters == 1 && typed.first!.isUppercase))
         guard shortSwitches(typed, other, current), !inOwnPhrase, context == target || !abbreviation else { return nil }
         return (other, target)
     }
+    if personalWords.knows(typed, current) { return nil }
+    if personalWords.knows(other, target), !isWord(typed, current), !abbreviation { return (other, target) }
     // «github» для проверки не слово, а «GitHub» — слово: берём написание, которое она предлагает
     if letters >= 4, !isWord(other, target), !isWord(typed, current), let c = caseOnlyWord(other, target) { other = c }
     guard letters >= 2, isWord(other, target), context == target || !abbreviation else { return nil }
@@ -593,17 +612,118 @@ struct TypingState {
 }
 
 /// Отмена автозамены: первая — только вернуть набранное (случайная отмена не должна навсегда
-/// блокировать слово), вторая для того же слова за сеанс — запомнить в исключениях.
+/// блокировать слово), вторая для того же слова за 30 дней — запомнить в исключениях.
+/// Хранится на диске (undo.txt: «слово<Tab>день первой отмены»), переживает перезапуск.
 struct UndoMemory {
-    private var once: Set<String> = []
+    private(set) var first: [String: String] = [:]
+
+    init() {}
+
+    init(text: String, today: String = dayString()) {
+        for line in text.split(separator: "\n") {
+            let p = line.split(separator: "\t").map(String.init)
+            if p.count == 2, daysBetween(p[1], today) <= 30 { first[p[0]] = p[1] }
+        }
+    }
+
+    var text: String { first.sorted { $0.key < $1.key }.map { "\($0.key)\t\($0.value)\n" }.joined() }
 
     /// true — пора добавить слово в исключения.
-    mutating func undo(_ word: String) -> Bool {
-        let k = word.lowercased()
-        if once.contains(k) { once.remove(k); return true }
-        once.insert(k)
+    mutating func undo(_ word: String, today: String = dayString()) -> Bool {
+        let k = exceptionKey(word)
+        if let d = first[k], daysBetween(d, today) <= 30 { first[k] = nil; return true }
+        first[k] = today
         return false
     }
+}
+
+/// День «2026-12-14» — для сроков выученного (без часов: сроки в днях).
+func dayString(_ date: Date = Date()) -> String {
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "en_US_POSIX")
+    f.dateFormat = "yyyy-MM-dd"
+    return f.string(from: date)
+}
+
+/// Дней от `a` до `b`; непонятная дата — 0 (не устарела).
+func daysBetween(_ a: String, _ b: String) -> Int {
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "en_US_POSIX")
+    f.dateFormat = "yyyy-MM-dd"
+    guard let da = f.date(from: a), let db = f.date(from: b) else { return 0 }
+    return Calendar(identifier: .gregorian).dateComponents([.day], from: da, to: db).day ?? 0
+}
+
+/// Системные «Замены текста» (Настройки → Клавиатура): набранное совпало с сокращением — фраза.
+/// macOS делает их сама только в своих полях; в браузерах и Electron — Rasklad.
+func textReplacement(_ word: String, _ items: [(shortcut: String, phrase: String)]) -> String? {
+    let w = word.lowercased()
+    guard !w.isEmpty else { return nil }
+    return items.first { $0.shortcut.lowercased() == w && $0.phrase != word }?.phrase
+}
+
+/// Раскладка приложения — по языку первых слов фраз, с затуханием: одно слово не перевешивает привычку.
+func appLangScore(_ old: Double, _ lang: Lang) -> Double { old * 0.8 + (lang == .ru ? 0.2 : -0.2) }
+func appLang(_ score: Double) -> Lang? { score > 0.05 ? .ru : score < -0.05 ? .en : nil }
+
+/// Личный словарь: слова, которых нет в системной проверке или в списках коротких (pr, git, gemma),
+/// но пользователь набирает их в своей раскладке и не исправляет. С трёх раз за 30 дней — слово языка:
+/// его не переключаем, а набранное в другой раскладке («зк») переключаем в него.
+/// Файл personal.txt: «число<Tab>язык<Tab>слово<Tab>день». Не видели 180 дней — забыто; не больше 2000 слов.
+struct PersonalWords {
+    struct Entry: Equatable { var count: Int; var day: String }
+    private(set) var words: [Lang: [String: Entry]] = [.ru: [:], .en: [:]]
+    static let limit = 2000
+
+    init() {}
+
+    init(text: String, today: String = dayString()) {
+        for line in text.split(separator: "\n") where !line.hasPrefix("#") {
+            let p = line.split(separator: "\t").map(String.init)
+            guard p.count == 4, let n = Int(p[0]), n > 0, let lang = Lang(rawValue: p[1]),
+                  daysBetween(p[3], today) <= 180 else { continue }
+            words[lang]![p[2]] = Entry(count: n, day: p[3])
+        }
+    }
+
+    var text: String {
+        tr("# Личный словарь: сколько раз слово набрано без исправления, язык, слово, день. С трёх — слово языка.\n",
+           "# Personal words: times typed without correction, language, word, day. Three or more = a word of that language.\n")
+        + [Lang.ru, .en].flatMap { lang in words[lang]!.sorted { $0.key < $1.key }
+            .map { "\($0.value.count)\t\(lang.rawValue)\t\($0.key)\t\($0.value.day)\n" } }.joined()
+    }
+
+    func knows(_ word: String, _ lang: Lang) -> Bool { (words[lang]![word.lowercased()]?.count ?? 0) >= 3 }
+
+    mutating func see(_ word: String, _ lang: Lang, today: String = dayString()) {
+        let k = word.lowercased()
+        var e = words[lang]![k] ?? Entry(count: 0, day: today)
+        if e.count < 3, daysBetween(e.day, today) > 30 { e.count = 0 } // редкие наблюдения не копятся годами
+        e.count += 1
+        e.day = today
+        words[lang]![k] = e
+        let all = [Lang.ru, .en].flatMap { l in words[l]!.map { (l, $0.key, $0.value) } }
+        guard all.count > Self.limit else { return }
+        for (l, w, _) in all.sorted(by: { ($0.2.day, $0.2.count) < ($1.2.day, $1.2.count) }).prefix(all.count - Self.limit) {
+            words[l]![w] = nil
+        }
+    }
+
+    /// Слово перенабрали вручную — это не слово этого языка.
+    mutating func forget(_ word: String) {
+        for l in [Lang.ru, .en] { words[l]![word.lowercased()] = nil }
+    }
+}
+
+/// Слова, которые пользователь пишет сам (личный словарь); KeyTap держит его в памяти.
+var personalWords = PersonalWords()
+
+/// Слово стоит запомнить в личный словарь: набрано буквами, его нет ни в проверке, ни в списках коротких,
+/// и в другой раскладке оно тоже не слово (иначе его бы переключили).
+func personalCandidate(typed: String, other: String, _ lang: Lang) -> Bool {
+    let letters = typed.filter(\.isLetter).count
+    return (2...30).contains(letters) && typed.allSatisfy({ $0.isLetter || $0 == "-" || $0 == "'" })
+        && !isAbbreviation(typed, lang) && !plainWord(typed, lang) && !plainWord(other, lang.other)
 }
 
 enum ForgetResult { case forgotten, notLearned, empty, failed }
@@ -684,6 +804,8 @@ struct LearnedRule: Equatable {
     var prev: String
     var typed: String
     var fixed: String
+    /// День последнего исправления или срабатывания; не срабатывало 90 дней — правило забыто.
+    var used: String = dayString()
 }
 
 /// Файл learned.txt: строка «число<Tab>язык<Tab>предыдущее слово<Tab>набрано → стало», «^» — начало фразы.
@@ -693,32 +815,40 @@ struct LearnedRules {
 
     init() {}
 
-    init(text: String) {
+    init(text: String, today: String = dayString()) {
         for line in text.split(separator: "\n") where !line.hasPrefix("#") {
             let p = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-            guard p.count == 4, let n = Int(p[0]), n > 0, let lang = Lang(rawValue: p[1]) else { continue }
+            guard p.count == 4 || p.count == 5, let n = Int(p[0]), n > 0, let lang = Lang(rawValue: p[1]) else { continue }
             let pair = p[3].components(separatedBy: " → ")
-            guard pair.count == 2, !pair[0].isEmpty, !pair[1].isEmpty else { continue }
-            rules.append(LearnedRule(count: n, target: lang, prev: p[2] == "^" ? "" : p[2], typed: pair[0], fixed: pair[1]))
+            let used = p.count == 5 ? p[4] : today   // строки 2.1.x без даты — с сегодняшнего дня
+            guard pair.count == 2, !pair[0].isEmpty, !pair[1].isEmpty, daysBetween(used, today) <= 90 else { continue }
+            rules.append(LearnedRule(count: n, target: lang, prev: p[2] == "^" ? "" : p[2], typed: pair[0], fixed: pair[1],
+                                     used: used))
         }
     }
 
     var text: String {
-        tr("# Выученные замены: число исправлений, язык, предыдущее слово (^ — начало фразы), набрано → стало.\n"
-           + "# С двух исправлений замена делается сама; строку можно удалить.\n",
-           "# Learned replacements: times corrected, language, previous word (^ = start of phrase), typed → result.\n"
-           + "# From two corrections on, the replacement is automatic; delete a line to forget it.\n")
-        + rules.map { "\($0.count)\t\($0.target.rawValue)\t\($0.prev.isEmpty ? "^" : $0.prev)\t\($0.typed) → \($0.fixed)\n" }.joined()
+        tr("# Выученные замены: число исправлений, язык, предыдущее слово (^ — начало фразы), набрано → стало, день.\n"
+           + "# С двух исправлений замена делается сама (не слово — с первого); 90 дней без дела — забыта; строку можно удалить.\n",
+           "# Learned replacements: times corrected, language, previous word (^ = start of phrase), typed → result, day.\n"
+           + "# Automatic from two corrections (one if the typed text is no word); forgotten after 90 idle days; delete a line to forget it.\n")
+        + rules.map { "\($0.count)\t\($0.target.rawValue)\t\($0.prev.isEmpty ? "^" : $0.prev)\t\($0.typed) → \($0.fixed)\t\($0.used)\n" }.joined()
     }
 
     private func index(_ typed: String, _ target: Lang, _ prev: String) -> Int? {
         rules.firstIndex { $0.typed == typed && $0.target == target && $0.prev == prev }
     }
 
-    mutating func observe(typed: String, fixed: String, target: Lang, prev: String) {
+    mutating func observe(typed: String, fixed: String, target: Lang, prev: String, today: String = dayString()) {
         let t = typed.lowercased()
-        if let i = index(t, target, prev) { rules[i].count += 1 }
-        else { rules.append(LearnedRule(count: 1, target: target, prev: prev, typed: t, fixed: fixed.lowercased())) }
+        if let i = index(t, target, prev) { rules[i].count += 1; rules[i].used = today }
+        else { rules.append(LearnedRule(count: 1, target: target, prev: prev, typed: t, fixed: fixed.lowercased(), used: today)) }
+    }
+
+    /// Правило сработало — продлить срок всем записям этого слова.
+    mutating func touch(typed: String, target: Lang, today: String = dayString()) {
+        let t = typed.lowercased()
+        for i in rules.indices where rules[i].typed == t && rules[i].target == target { rules[i].used = today }
     }
 
     /// Минус одно исправление; ноль — запись удаляется.

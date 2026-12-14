@@ -18,7 +18,15 @@ final class KeyTap {
     var onFix: (_ typed: String, _ fixed: String) -> Void = { _, _ in }
     /// remembered — слово добавлено в исключения (вторая отмена), иначе только возвращено.
     var onUndo: (_ typed: String, _ remembered: Bool) -> Void = { _, _ in }
-    private var undoMemory = UndoMemory()
+    private var undoMemory: UndoMemory
+    /// Первое слово фразы в приложении: язык — для раскладки приложения (id владельца поля, язык слова).
+    var onPhraseLang: (String, Lang) -> Void = { _, _ in }
+    private var phraseApp: String?        // в каком приложении уже учтено первое слово текущей фразы
+    /// Автозамену стёрли Backspace целиком: если следом набрали те же клавиши — это отмена.
+    private var erasing: (typed: String, from: Lang, need: Int, done: Int)?
+    private var retypeWatch: (typed: String, from: Lang)?
+    private var personalSaved = Date()
+    private var personalDirty = false
     /// Клавиша или клик пользователя (true — клик).
     var onActivity: (Bool) -> Void = { _ in }
     private var typing = TypingState()
@@ -42,6 +50,26 @@ final class KeyTap {
         self.settings = settings
         correctionKey = settings.correctionKey
         ropt = correctionKey.tap
+        undoMemory = UndoMemory(text: settings.read(settings.undoURL))
+        personalWords = PersonalWords(text: settings.read(settings.personalURL))
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) {
+            [weak self] _ in self?.savePersonal(force: true)
+        }
+    }
+
+    /// Личный словарь — в памяти; на диск не чаще раза в минуту и при выходе.
+    func savePersonal(force: Bool = false) {
+        guard force || (personalDirty && Date().timeIntervalSince(personalSaved) > 60) else { return }
+        settings.write(personalWords.text, to: settings.personalURL)
+        personalSaved = Date()
+        personalDirty = false
+    }
+
+    /// Ручное исправление слова (выделением): учесть как выученную замену и убрать из личного словаря.
+    func learnFromManual(typed: String, fixed: String, target: Lang) {
+        settings.updateLearned { $0.observe(typed: typed, fixed: fixed, target: target, prev: "") }
+        personalWords.forget(typed)
+        personalDirty = true
     }
 
     /// false — нет права «Мониторинг ввода».
@@ -75,6 +103,8 @@ final class KeyTap {
             lastFix = nil
             lastObserved = nil
             pendingObserve = nil
+            erasing = nil
+            retypeWatch = nil
             ropt.other()
             let code = Int(e.getIntegerValueField(.keyboardEventKeycode))
             fnEvent(type == .flagsChanged ? fnPress.flagsChanged(code: code, flags: e.flags.rawValue) : fnPress.other())
@@ -91,11 +121,14 @@ final class KeyTap {
         }
         ropt.other()
         fnEvent(fnPress.other())
+        trackErase(type == .keyDown ? code : nil, f: e.flags)
         lastFix = nil
         lastPunctFix = nil
         lastObserved = nil
         onActivity(type != .keyDown)
-        guard type == .keyDown else { typing.reset(); pendingObserve = nil; return } // клик мышью — курсор мог уйти
+        guard type == .keyDown else {   // клик мышью — курсор мог уйти
+            typing.reset(); pendingObserve = nil; phraseApp = nil; retypeWatch = nil; return
+        }
 
         let f = e.flags
         let k = encodeKey(code: code, shift: f.contains(.maskShift), caps: f.contains(.maskAlphaShift))
@@ -110,10 +143,24 @@ final class KeyTap {
         if let mp = modPunct { typing.punctTyped(mp); return }
         // Enter, Tab: слово закончено без пробела («пшерги» → «github» в конце сообщения) — перенабор тоже в счёт
         if (code == 36 || code == 48), !modified, pendingObserve != nil, observeAllowed() { observePending() }
+        if code == 36 || code == 48 { phraseApp = nil }
         if typing.keyDown(code: code, key: k, char: ch, modified: modified, lang: lang) == .wordEnd {
             let (lang, ambiguous) = check()
             typing.endWord(lang: lang, ambiguous: ambiguous)
         } else if keys.isEmpty { pendingObserve = nil } // слово стёрли или сбросили — учитывать нечего
+    }
+
+    /// Backspace сразу после автозамены: считаем стёртые символы. Стёрли слово целиком (с пробелом) и
+    /// начали набирать заново — следующее слово сверяем с исходным (`retypeWatch`). ⌥/⌘+Backspace — сразу всё.
+    private func trackErase(_ code: Int?, f: CGEventFlags) {
+        guard code == 51 else {
+            if let e = erasing, e.done >= e.need, code != nil { retypeWatch = (e.typed, e.from) }
+            erasing = nil
+            return
+        }
+        let step = f.intersection([.maskCommand, .maskAlternate]).isEmpty ? 1 : 1000
+        if let fix = lastFix { erasing = (fix.typed, fix.from, fix.text.count + 1, step) }
+        else if erasing != nil { erasing!.done += step }
     }
 
     private func fnEvent(_ e: FnPress.Event?) {
@@ -154,12 +201,27 @@ final class KeyTap {
         if why != nil { return (nil, false) }
         var typed = text(keys, layouts.chars(cur))
         observePending()
+        let app = frontAppID() ?? "?"
+        if let w = retypeWatch {   // стёрли автозамену и набрали то же самое — отмена, не исправляем снова
+            retypeWatch = nil
+            if w.from == cur, exceptionKey(w.typed) == exceptionKey(typed) {
+                let remember = undoMemory.undo(typed)
+                settings.write(undoMemory.text, to: settings.undoURL)
+                if remember { settings.addException(typed) }
+                wlog("отмена стиранием \(app): \(typed)\(remember ? " (в исключения)" : "")")
+                return (cur, false)
+            }
+        }
         // «5 шт», «12,5 кг»: сокращение после числа — не трогаем при любом языке фразы и язык не меняем
         if isAbbreviation(typed, cur), afterNumber(typing.recent) { return (nil, false) }
         let words = settings.exceptionWords()
         var result: (erase: Int, text: String, typed: String, target: Lang)?
         var learned: LearnedKey?
-        if Set(typing.langs.compactMap { $0 }).count > 1 {
+        let other = text(keys, layouts.chars(cur.other))
+        let mixed = Set(typing.langs.compactMap { $0 }).count > 1
+        if !mixed, let r = replacementFix(typed: typed, other: other, cur) {
+            result = r
+        } else if mixed {
             // слово начали в одной раскладке, закончили в другой — читаем клавиши целиком в каждой
             if settings.autoSwitch, let m = mixedFix(keys: keys, langs: typing.langs, layouts, context: typing.phraseLang),
                m.text != m.typed, !isException(typed: m.typed, other: m.text, words) {
@@ -189,7 +251,14 @@ final class KeyTap {
         if !tail.isEmpty, let r = result { result = (r.erase + tail.count, r.text + tail, r.typed + tail, r.target) }
         guard let result else {
             let ambiguous = isAmbiguous(keys: keys, current: cur, layouts)
-            return (phraseLangAfter(fixed: nil, current: cur, ambiguous: ambiguous), ambiguous)
+            if !mixed, personalCandidate(typed: typed, other: other, cur) {
+                personalWords.see(typed, cur)
+                personalDirty = true
+                savePersonal()
+            }
+            let lang = phraseLangAfter(fixed: nil, current: cur, ambiguous: ambiguous)
+            if let lang { firstWord(lang) }
+            return (lang, ambiguous)
         }
         // Пока опрашивали поле (в браузерах Accessibility бывает медленным), могли нажать следующие клавиши:
         // они уже в очереди перед нашими Backspace, и те стёрли бы новые буквы, оставив старые. Не правим.
@@ -203,8 +272,29 @@ final class KeyTap {
         lastFix = (result.typed, cur, result.text, learned)
         retype(erase: result.erase, with: result.text + " ", switchTo: result.target) // erase включает набранный пробел
         wlog("авто \(frontAppID() ?? "?"): \(result.typed) → \(result.text)")
+        if let k = learned { settings.updateLearned { $0.touch(typed: k.typed, target: k.target) } }
         onFix(result.typed, result.text)
+        firstWord(result.target)
         return (result.target, false)
+    }
+
+    /// Первое слово фразы — язык приложения (по владельцу поля ввода, не по активному окну).
+    private func firstWord(_ lang: Lang) {
+        guard let id = inputApp()?.bundleIdentifier, id != phraseApp, !secureAppIDs.contains(id) else { return }
+        phraseApp = id
+        DispatchQueue.main.async { self.onPhraseLang(id, lang) }
+    }
+
+    /// Системная «Замена текста» для набранного в своей или в другой раскладке. Только в веб-полях
+    /// (браузеры, Electron) сторонних приложений: в своих полях macOS делает замену сама, дважды не надо.
+    private func replacementFix(typed: String, other: String, _ cur: Lang) -> (erase: Int, text: String, typed: String, target: Lang)? {
+        let items = settings.textReplacements()
+        guard !items.isEmpty else { return nil }
+        let hit = textReplacement(typed, items).map { ($0, cur) }
+            ?? (settings.autoSwitch ? textReplacement(other, items).map { ($0, cur.other) } : nil)
+        guard let (phrase, target) = hit, !(frontAppID() ?? "com.apple.").hasPrefix("com.apple."),
+              !caretAncestry(limit: 1).isEmpty else { return nil }
+        return (keys.count + 1, phrase, typed, target)
     }
 
     /// «слово ,» → «слово,»: знак уже ушёл в поле, поэтому стираем его вместе с пробелом и ставим вплотную.
@@ -239,6 +329,7 @@ final class KeyTap {
             return true
         }
         let remember = undoMemory.undo(f.typed)
+        settings.write(undoMemory.text, to: settings.undoURL)
         wlog("отмена \(frontAppID() ?? "?"): \(f.text) → \(f.typed)\(remember ? " (в исключения)" : "")")
         if remember { settings.addException(f.typed) }
         onUndo(f.typed, remember)
@@ -279,6 +370,8 @@ final class KeyTap {
             let prev = phraseContext(previousWord(in: typing.recent, skipping: w.keys.count + 1), layouts)
             let k: LearnedKey = (typed.lowercased(), r.target, prev)
             settings.updateLearned { $0.observe(typed: k.typed, fixed: r.text, target: k.target, prev: k.prev) }
+            personalWords.forget(k.typed)
+            personalDirty = true
             lastObserved = k
         }
         return true
@@ -307,6 +400,8 @@ final class KeyTap {
         guard let p = pendingObserve, let cur = layouts.current(),
               p.length == wordLength(text(keys, layouts.chars(cur))) else { return }
         settings.updateLearned { $0.observe(typed: p.key.typed, fixed: p.fixed, target: p.key.target, prev: p.key.prev) }
+        personalWords.forget(p.key.typed)
+        personalDirty = true
         lastObserved = p.key
     }
 

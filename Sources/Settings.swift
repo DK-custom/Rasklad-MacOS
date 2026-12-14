@@ -48,10 +48,37 @@ final class Settings {
         set { d.set(newValue.rawValue, forKey: "correctionKey") }
     }
 
-    /// bundle id -> "en" / "ru"
-    var appLayouts: [String: String] {
-        get { d.dictionary(forKey: "appLayouts") as? [String: String] ?? [:] }
-        set { d.set(newValue, forKey: "appLayouts") }
+    /// bundle id -> язык первых слов фраз: больше 0 — русский, меньше — английский (`appLangScore`).
+    /// До 2.2.0 хранилась последняя раскладка (`appLayouts`) — с неё и начинаем.
+    var appLangScores: [String: Double] {
+        get {
+            if let s = d.dictionary(forKey: "appLangScores") as? [String: Double] { return s }
+            let old = d.dictionary(forKey: "appLayouts") as? [String: String] ?? [:]
+            return old.mapValues { $0 == Lang.ru.rawValue ? 0.5 : -0.5 }
+        }
+        set { d.set(newValue, forKey: "appLangScores") }
+    }
+
+    private var support: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Rasklad")
+    }
+    var undoURL: URL { support.appendingPathComponent("undo.txt") }
+    var personalURL: URL { support.appendingPathComponent("personal.txt") }
+
+    func read(_ url: URL) -> String { (try? String(contentsOf: url, encoding: .utf8)) ?? "" }
+
+    func write(_ text: String, to url: URL) {
+        try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        try? Data(text.utf8).write(to: url, options: .atomic)
+    }
+
+    /// Системные «Замены текста» (их же macOS синхронизирует в глобальные настройки); включённые.
+    func textReplacements() -> [(shortcut: String, phrase: String)] {
+        (UserDefaults.standard.array(forKey: "NSUserDictionaryReplacementItems") as? [[String: Any]] ?? []).compactMap {
+            guard ($0["on"] as? Int ?? 1) != 0, let r = $0["replace"] as? String, let w = $0["with"] as? String,
+                  !r.isEmpty, !w.isEmpty else { return nil }
+            return (r, w)
+        }
     }
 
     let wordsURL = FileManager.default.homeDirectoryForCurrentUser
@@ -128,7 +155,8 @@ let codeAppIDs: Set<String> = [
 func isCodeApp(_ id: String) -> Bool { codeAppIDs.contains(id) || id.hasPrefix("com.jetbrains.") }
 
 /// Экран входа/блокировки и системные окна запроса пароля: здесь Rasklad не трогает ничего и никогда.
-let secureAppIDs: Set<String> = ["com.apple.loginwindow", "com.apple.SecurityAgent", "com.apple.ScreenSaver.Engine"]
+let secureAppIDs: Set<String> = ["com.apple.loginwindow", "com.apple.SecurityAgent", "com.apple.ScreenSaver.Engine",
+                                  "com.apple.LocalAuthentication.UIAgent"]
 
 func appExcluded(_ id: String, excluded: Set<String>, allowed: Set<String>) -> Bool {
     secureAppIDs.contains(id) || excluded.contains(id) || (isCodeApp(id) && !allowed.contains(id))

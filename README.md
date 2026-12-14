@@ -29,6 +29,7 @@ It works with the dictionaries built into macOS: nothing to download, works offl
 - **Fn/🌐** switches the layout without the macOS delay (the stock 🌐 action is turned off in Settings).
 - **Leaves code alone:** IDEs and terminals, code editors in the browser, text inside ``` and `…`.
 - **Leaves passwords alone:** password fields, the lock screen, system password dialogs.
+- **Adapts to you, locally:** words you retype by hand become learned replacements, words you keep typing that no dictionary knows (pr, git) join a personal dictionary, the per-app layout follows the language you start phrases with. macOS Text Replacements work in browsers and Electron apps too.
 - Word and app exceptions, per-app layout, hints at the caret, a first-run setup window.
 - **"IT-термины" dictionary** for macOS Dictionary: FOLDOC (~15k English terms) plus Russian IT terms.
 

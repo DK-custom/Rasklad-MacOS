@@ -791,4 +791,74 @@ check(decide("пшерги", in: .ru), "GitHub")
 check(decide("jr", in: .en), "ок")
 check(decide("ok", in: .en), "nil")
 
+// 2.2.0: сроки в днях
+check("\(daysBetween("2026-12-01", "2026-12-31"))", "30")
+check("\(daysBetween("мусор", "2026-12-31"))", "0")
+// отмены на диске: вторая за 30 дней — в исключения, позже — снова только вернуть
+do {
+    var u = UndoMemory()
+    check(u.undo("рщц", today: "2026-12-01") ? "в" : "вернуть", "вернуть")
+    let back = UndoMemory(text: u.text, today: "2026-12-10")                   // перезапуск: помнит
+    var b = back
+    check(b.undo("Рщц,", today: "2026-12-10") ? "в" : "вернуть", "в")
+    var old = UndoMemory(text: u.text, today: "2027-02-01")                    // через 60 дней забыто
+    check(old.undo("рщц", today: "2027-02-01") ? "в" : "вернуть", "вернуть")
+}
+// выученные замены: день в файле, 90 дней без дела — забыто, строки без дня читаются
+do {
+    var r = LearnedRules()
+    r.observe(typed: "зк", fixed: "pr", target: .en, prev: "", today: "2026-12-01")
+    check(r.text.contains("1\ten\t^\tзк → pr\t2026-12-01") ? "да" : r.text, "да")
+    check("\(LearnedRules(text: r.text, today: "2027-02-01").rules.count)", "1")
+    check("\(LearnedRules(text: r.text, today: "2027-04-01").rules.count)", "0")
+    check("\(LearnedRules(text: "1\ten\t^\tзк → pr\n", today: "2030-01-01").rules.count)", "1")
+    r.touch(typed: "зк", target: .en, today: "2027-03-15")
+    check("\(LearnedRules(text: r.text, today: "2027-04-01").rules.count)", "1")
+}
+// системные замены текста: в своей раскладке и в другой
+do {
+    let items = [(shortcut: "appstore", phrase: "AppStore"), (shortcut: "итд", phrase: "и так далее")]
+    check(textReplacement("appstore", items) ?? "nil", "AppStore")
+    check(textReplacement("AppStore", items) ?? "nil", "nil")                    // уже как надо
+    check(textReplacement("итд", items) ?? "nil", "и так далее")
+    check(textReplacement("app", items) ?? "nil", "nil")
+}
+// раскладка приложения: большинство первых слов, одно слово привычку не ломает
+do {
+    var s = 0.0
+    for _ in 0..<5 { s = appLangScore(s, .ru) }
+    s = appLangScore(s, .en)
+    check(appLang(s)?.rawValue ?? "nil", "ru")
+    for _ in 0..<4 { s = appLangScore(s, .en) }
+    check(appLang(s)?.rawValue ?? "nil", "en")
+    check(appLang(0)?.rawValue ?? "nil", "nil")
+}
+// личный словарь: три раза без исправления — слово языка
+do {
+    check(personalCandidate(typed: "pr", other: "зк", .en) ? "да" : "нет", "да")
+    check(personalCandidate(typed: "the", other: "еру", .en) ? "да" : "нет", "нет")     // обычное слово
+    check(personalCandidate(typed: "rasklad", other: "кфылдфв", .en) ? "да" : "нет", "да")
+    check(personalCandidate(typed: "v2", other: "м2", .en) ? "да" : "нет", "нет")
+    check(decide("зк", in: .ru, context: .ru), "nil")
+    var p = PersonalWords()
+    for d in ["2026-12-01", "2026-12-02", "2026-12-03"] { p.see("pr", .en, today: d) }
+    personalWords = p
+    check(decide("зк", in: .ru, context: .ru), "pr")
+    check(decide("pr", in: .en), "nil")
+    check("\(PersonalWords(text: p.text, today: "2027-01-01").knows("pr", .en))", "true")
+    check("\(PersonalWords(text: p.text, today: "2027-12-01").knows("pr", .en))", "false")  // 180 дней — забыто
+    var q = PersonalWords()
+    q.see("gemma", .en, today: "2026-01-01"); q.see("gemma", .en, today: "2026-01-02")
+    q.see("gemma", .en, today: "2026-06-01")                                   // через 30 дней счёт заново
+    check("\(q.words[.en]!["gemma"]!.count)", "1")
+    p.forget("PR")
+    check("\(p.knows("pr", .en))", "false")
+    personalWords = PersonalWords()
+}
+
+// слитно: английское слово и русское, начатое с «б»/«ю»/«ж» (клавиши знаков) — разделить пробелом
+check(decide("git,eltn", in: .en), "git будет")
+check(decide("hello,world", in: .en), "nil")
+check(decide("ok.nfr", in: .en), "nil")                                         // «.ntr»: «ютак» не слово
+
 print("all ok, map size en→ru:", l.enToRu.count)

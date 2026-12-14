@@ -304,16 +304,18 @@ final class App: NSObject, NSApplicationDelegate {
                   !secureAppIDs.contains(id) else { return } // экран блокировки и окна паролей — не «приложения» для меню
             self.frontApp = app
             self.updateAppItem()
-            if let l = self.keyTap?.layouts, let lang = self.settings.appLayouts[id].flatMap(Lang.init), lang != l.current() {
+            if let l = self.keyTap?.layouts, let lang = self.settings.appLangScores[id].flatMap(appLang), lang != l.current() {
                 dlog("раскладка приложения \(id): \(lang)")
                 selectLayout(l.source(lang))
             }
         }
-        DistributedNotificationCenter.default().addObserver(
-            forName: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
-            object: nil, queue: .main) { [weak self] _ in
-            guard let self, let id = self.frontApp?.bundleIdentifier, let cur = self.keyTap?.layouts.current() else { return }
-            self.settings.appLayouts[id] = cur.rawValue
+        // Запоминаем не последнюю раскладку (её меняет и сам Rasklad, и Spotlight поверх приложения),
+        // а язык первого слова каждой фразы в приложении, которому принадлежит поле ввода.
+        keyTap?.onPhraseLang = { [weak self] id, lang in
+            guard let self else { return }
+            var s = self.settings.appLangScores
+            s[id] = appLangScore(s[id] ?? 0, lang)
+            self.settings.appLangScores = s
         }
     }
 
@@ -335,8 +337,12 @@ final class App: NSObject, NSApplicationDelegate {
     @objc func forgetWord() {
         let a = NSAlert()
         a.messageText = tr("Забыть выученное слово", "Forget a Learned Word")
-        a.informativeText = tr("Слово, которое добавили через «Запомнить правописание». Слова из словарей это не затронет.",
-                               "A word added with “Learn Spelling”. Dictionary words are not affected.")
+        a.informativeText = tr("Слово, которое добавили через «Запомнить правописание». Слова из словарей это не затронет.\n\n"
+            + "Чтобы слово писалось иначе (appstore → AppStore), добавьте замену в Настройках → Клавиатура → Замены текста: "
+            + "Rasklad применяет их и в браузерах, и в Electron-приложениях.",
+            "A word added with “Learn Spelling”. Dictionary words are not affected.\n\n"
+            + "To have a word written differently (appstore → AppStore), add it in System Settings → Keyboard → Text Replacements: "
+            + "Rasklad applies them in browsers and Electron apps too.")
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
         field.placeholderString = tr("например, paly", "for example, paly")
         a.accessoryView = field
@@ -368,6 +374,11 @@ final class App: NSObject, NSApplicationDelegate {
     @objc func openLearned() {
         if !FileManager.default.fileExists(atPath: settings.learnedURL.path) { settings.updateLearned { _ in } }
         NSWorkspace.shared.open(settings.learnedURL)
+    }
+
+    @objc func openPersonal() {
+        keyTap?.savePersonal(force: true)
+        NSWorkspace.shared.open(settings.personalURL)
     }
 
     @objc func openWords() {
@@ -420,6 +431,7 @@ final class App: NSObject, NSApplicationDelegate {
         header(tr("Слова", "Words"))
         item(tr("Исключения слов…", "Word Exceptions…"), #selector(openWords))
         item(tr("Выученные замены…", "Learned Replacements…"), #selector(openLearned))
+        item(tr("Личный словарь…", "Personal Words…"), #selector(openPersonal))
         item(tr("Забыть выученное слово…", "Forget Learned Word…"), #selector(forgetWord))
 
         // справка о клавише исправления — неактивные строки
@@ -529,7 +541,12 @@ final class App: NSObject, NSApplicationDelegate {
         guard let layouts = keyTap?.layouts ?? Layouts() else { dlog("нужны раскладки RU и EN"); return }
         func converted(_ text: String) -> (String, TISInputSource) {
             let dir = detectDirection(text)
-            return (convert(text, dir == .enToRu ? layouts.enToRu : layouts.ruToEn), dir == .enToRu ? layouts.ru : layouts.en)
+            let out = convert(text, dir == .enToRu ? layouts.enToRu : layouts.ruToEn)
+            // одно слово, перенабранное выделением, — такое же ручное исправление, как клавишей
+            if (2...30).contains(text.count), text.allSatisfy({ !$0.isWhitespace }) {
+                keyTap?.learnFromManual(typed: text, fixed: out, target: dir == .enToRu ? .ru : .en)
+            }
+            return (out, dir == .enToRu ? layouts.ru : layouts.en)
         }
         let el = axFocusedElement()
         if let sel = axSelectedText(el), !sel.isEmpty {
