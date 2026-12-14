@@ -19,26 +19,12 @@ func correction(keys: [Int], current: Lang, _ l: Layouts, context: Lang? = nil) 
     // целиком («j,» → «об», «uhb,» → «гриб»), иначе сначала слово без знака; знак — как набран.
     let typed = text(keys, l.chars(current))
     let tail = typed.reversed().prefix { ",.;:!?".contains($0) }.count
-    let whole = { wholeCorrection(keys: keys, current: current, l, context: context)
-        ?? gluedCorrection(keys: keys, current: current, l) }
+    let whole = { wholeCorrection(keys: keys, current: current, l, context: context) }
     guard typed.count == keys.count, tail > 0, tail < keys.count else { return whole() }
     let core = { wholeCorrection(keys: Array(keys.dropLast(tail)), current: current, l, context: context)
         .map { ($0.text + typed.suffix(tail), $0.target) } }
     return text(Array(keys.suffix(tail)), l.chars(current.other)).allSatisfy(\.isLetter)
         ? whole() ?? core() : core() ?? whole()
-}
-
-/// Пробел пропущен, а русское слово начато с клавиши знака: «git,eltn» — «git» и «,eltn» (будет).
-/// Слева — английское слово, справа в русской раскладке — русское; иначе nil (hello,world — опечатка пробела).
-func gluedCorrection(keys: [Int], current: Lang, _ l: Layouts) -> (text: String, target: Lang)? {
-    guard current == .en else { return nil }
-    let t = Array(text(keys, l.chars(.en))), o = Array(text(keys, l.chars(.ru)))
-    guard t.count == keys.count, o.count == keys.count,
-          let i = t.indices.first(where: { !t[$0].isLetter }), i >= 2, o[i].isLetter else { return nil }
-    let left = String(t[..<i]), right = String(o[i...])
-    guard left.allSatisfy(\.isLetter), right.count >= 3, right.allSatisfy(\.isLetter),
-          isWord(left, .en) || personalWords.knows(left, .en), plainWord(right, .ru) else { return nil }
-    return (left + " " + right, .ru)
 }
 
 private func wholeCorrection(keys: [Int], current: Lang, _ l: Layouts, context: Lang?) -> (text: String, target: Lang)? {
@@ -89,6 +75,13 @@ func plainWord(_ word: String, _ lang: Lang) -> Bool {
 /// Длина слова без знаков в конце: «github.» — 6.
 func wordLength(_ typed: String) -> Int {
     typed.count - typed.reversed().prefix { ",.;:!?".contains($0) }.count
+}
+
+/// Знак, который в другой раскладке — буква («,» — «б», «.» — «ю»): после пробела это может быть
+/// начало слова в неверной раскладке («git ,eltn» — «git будет»), а не знак после лишнего пробела.
+func punctMayBeLetter(_ ch: Character, _ lang: Lang, _ l: Layouts) -> Bool {
+    guard let idx = l.chars(lang).first(where: { $0.value == ch })?.key else { return false }
+    return l.chars(lang.other)[idx]?.isLetter ?? false
 }
 
 /// Табличные сокращения и единицы: без английского контекста не меняем ни раскладку («шт» — in,
@@ -595,6 +588,15 @@ struct TypingState {
         recent.append(ch)
     }
 
+    /// То же, когда за знаком уже набран пробел: «слово , » → «слово, ».
+    mutating func spaceBeforePunctFixedLater() {
+        guard recent.count >= 3, recent.hasSuffix(" ") else { return }
+        recent.removeLast()
+        spaceBeforePunctFixed()
+        recent.append(" ")
+        lastWord = nil   // «,» уже знак, а не слово — клавиша исправления его не перенаберёт
+    }
+
     mutating func reset() {
         punctAfter = ""
         lastWord = nil
@@ -671,7 +673,8 @@ func appLang(_ score: Double) -> Lang? { score > 0.05 ? .ru : score < -0.05 ? .e
 /// его не переключаем, а набранное в другой раскладке («зк») переключаем в него.
 /// Файл personal.txt: «число<Tab>язык<Tab>слово<Tab>день». Не видели 180 дней — забыто; не больше 2000 слов.
 struct PersonalWords {
-    struct Entry: Equatable { var count: Int; var day: String }
+    /// count — сколько раз, day — последний день, days — в скольких разных днях.
+    struct Entry: Equatable { var count: Int; var day: String; var days: Int = 1 }
     private(set) var words: [Lang: [String: Entry]] = [.ru: [:], .en: [:]]
     static let limit = 2000
 
@@ -680,25 +683,32 @@ struct PersonalWords {
     init(text: String, today: String = dayString()) {
         for line in text.split(separator: "\n") where !line.hasPrefix("#") {
             let p = line.split(separator: "\t").map(String.init)
-            guard p.count == 4, let n = Int(p[0]), n > 0, let lang = Lang(rawValue: p[1]),
+            guard p.count == 4 || p.count == 5, let n = Int(p[0]), n > 0, let lang = Lang(rawValue: p[1]),
                   daysBetween(p[3], today) <= 180 else { continue }
-            words[lang]![p[2]] = Entry(count: n, day: p[3])
+            words[lang]![p[2]] = Entry(count: n, day: p[3], days: p.count == 5 ? Int(p[4]) ?? 1 : 1)
         }
     }
 
     var text: String {
-        tr("# Личный словарь: сколько раз слово набрано без исправления, язык, слово, день. С трёх — слово языка.\n",
-           "# Personal words: times typed without correction, language, word, day. Three or more = a word of that language.\n")
+        tr("# Личный словарь: сколько раз набрано без исправления, язык, слово, последний день, разных дней.\n"
+           + "# Слово языка — с трёх раз не меньше чем в два дня. Строку можно удалить.\n",
+           "# Personal words: times typed without correction, language, word, last day, distinct days.\n"
+           + "# A word of that language from three uses on at least two days. Delete a line to forget it.\n")
         + [Lang.ru, .en].flatMap { lang in words[lang]!.sorted { $0.key < $1.key }
-            .map { "\($0.value.count)\t\(lang.rawValue)\t\($0.key)\t\($0.value.day)\n" } }.joined()
+            .map { "\($0.value.count)\t\(lang.rawValue)\t\($0.key)\t\($0.value.day)\t\($0.value.days)\n" } }.joined()
     }
 
-    func knows(_ word: String, _ lang: Lang) -> Bool { (words[lang]![word.lowercased()]?.count ?? 0) >= 3 }
+    /// Защита от случайной бессмыслицы: три раза, и не в один день.
+    func knows(_ word: String, _ lang: Lang) -> Bool {
+        guard let e = words[lang]![word.lowercased()] else { return false }
+        return e.count >= 3 && e.days >= 2
+    }
 
     mutating func see(_ word: String, _ lang: Lang, today: String = dayString()) {
         let k = word.lowercased()
         var e = words[lang]![k] ?? Entry(count: 0, day: today)
-        if e.count < 3, daysBetween(e.day, today) > 30 { e.count = 0 } // редкие наблюдения не копятся годами
+        if e.count < 3, daysBetween(e.day, today) > 30 { e = Entry(count: 0, day: today, days: 1) } // редкие не копятся
+        if e.day != today { e.days += 1 }
         e.count += 1
         e.day = today
         words[lang]![k] = e
@@ -722,7 +732,9 @@ var personalWords = PersonalWords()
 /// и в другой раскладке оно тоже не слово (иначе его бы переключили).
 func personalCandidate(typed: String, other: String, _ lang: Lang) -> Bool {
     let letters = typed.filter(\.isLetter).count
-    return (2...30).contains(letters) && typed.allSatisfy({ $0.isLetter || $0 == "-" || $0 == "'" })
+    let w = Array(typed.lowercased())
+    let smash = w.count >= 4 && zip(w, w.dropFirst()).allSatisfy { $0 == $1 || neighborKeys($0, $1) } // asdf, фыва
+    return (2...30).contains(letters) && typed.allSatisfy({ $0.isLetter || $0 == "-" || $0 == "'" }) && !smash
         && !isAbbreviation(typed, lang) && !plainWord(typed, lang) && !plainWord(other, lang.other)
 }
 

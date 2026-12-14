@@ -839,9 +839,13 @@ do {
     check(personalCandidate(typed: "the", other: "еру", .en) ? "да" : "нет", "нет")     // обычное слово
     check(personalCandidate(typed: "rasklad", other: "кфылдфв", .en) ? "да" : "нет", "да")
     check(personalCandidate(typed: "v2", other: "м2", .en) ? "да" : "нет", "нет")
+    check(personalCandidate(typed: "asdf", other: "фыва", .en) ? "да" : "нет", "нет")   // соседние клавиши подряд
+    check(personalCandidate(typed: "фывап", other: "asdfg", .ru) ? "да" : "нет", "нет")
     check(decide("зк", in: .ru, context: .ru), "nil")
     var p = PersonalWords()
-    for d in ["2026-12-01", "2026-12-02", "2026-12-03"] { p.see("pr", .en, today: d) }
+    for _ in 0..<5 { p.see("pr", .en, today: "2026-12-01") }
+    check("\(p.knows("pr", .en))", "false")                                       // в один день — мало
+    p.see("pr", .en, today: "2026-12-02")
     personalWords = p
     check(decide("зк", in: .ru, context: .ru), "pr")
     check(decide("pr", in: .en), "nil")
@@ -856,9 +860,10 @@ do {
     personalWords = PersonalWords()
 }
 
-// слитно: английское слово и русское, начатое с «б»/«ю»/«ж» (клавиши знаков) — разделить пробелом
-check(decide("git,eltn", in: .en), "git будет")
-check(decide("hello,world", in: .en), "nil")
-check(decide("ok.nfr", in: .en), "nil")                                         // «.ntr»: «ютак» не слово
+// «git ,eltn»: запятая в английской — «б» в русской; пробел перед ней не убираем, пока не ясно, что это знак
+check(decide(",eltn", in: .en), "будет")
+check(punctMayBeLetter(",", .en, l) ? "да" : "нет", "да")
+check(punctMayBeLetter(".", .ru, l) ? "да" : "нет", "нет")
+check(punctMayBeLetter("!", .en, l) ? "да" : "нет", "нет")
 
 print("all ok, map size en→ru:", l.enToRu.count)

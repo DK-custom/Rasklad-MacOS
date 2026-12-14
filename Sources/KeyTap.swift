@@ -39,7 +39,10 @@ final class KeyTap {
     private var lastObserved: LearnedKey?
     /// Слово перенабрали посреди набора: учтём на пробеле, если после этого букв не добавили (иначе — часть слова).
     private var pendingObserve: (key: LearnedKey, fixed: String, length: Int)?
-    private var lastPunctFix: Character? // знак, придвинутый к слову (убран пробел перед ним), — для отмены
+    /// Знак, придвинутый к слову (убран пробел перед ним), — для отмены; later — придвинут после пробела за ним.
+    private var lastPunctFix: (ch: Character, later: Bool)?
+    /// «git ,» в английской: «,» может быть «б» — пробел убираем, только если за знаком нажали пробел.
+    private var deferredPunct: (ch: Character, lang: Lang)?
     var correctionKey: CorrectionKey = .rightOption { didSet { ropt = correctionKey.tap } }
     private var ropt = ModifierTap.rightOption, fnPress = FnPress()
     private var tap: CFMachPort?
@@ -63,6 +66,11 @@ final class KeyTap {
         settings.write(personalWords.text, to: settings.personalURL)
         personalSaved = Date()
         personalDirty = false
+    }
+
+    private func forgetPersonal(_ words: String?...) {
+        for w in words.compactMap({ $0 }) { personalWords.forget(exceptionKey(w)) }
+        personalDirty = true
     }
 
     /// Ручное исправление слова (выделением): учесть как выученную замену и убрать из личного словаря.
@@ -139,7 +147,16 @@ final class KeyTap {
         let modPunct = modified ? modifiedPunct(code: code, flags: f.rawValue, layouts.enChars) : nil
         let typedChar = modPunct ?? (modified ? nil : ch)
         let punct = typedChar.flatMap { spaceBeforePunct(recent: typing.recent, char: $0) ? $0 : nil }
-        defer { if let punct, let lang { fixSpaceBeforePunct(punct, lang) } }
+        let confirmed = code == 49 && !modified ? deferredPunct : nil
+        deferredPunct = nil
+        if let punct, let lang, modPunct == nil, settings.autoSwitch, punctMayBeLetter(punct, lang, layouts) {
+            deferredPunct = (punct, lang)   // может оказаться началом слова в неверной раскладке
+        }
+        let later = deferredPunct != nil
+        defer {
+            if let punct, let lang, !later { fixSpaceBeforePunct(punct, lang) }
+            if let c = confirmed { fixSpaceBeforePunct(c.ch, c.lang, later: true) }
+        }
         if let mp = modPunct { typing.punctTyped(mp); return }
         // Enter, Tab: слово закончено без пробела («пшерги» → «github» в конце сообщения) — перенабор тоже в счёт
         if (code == 36 || code == 48), !modified, pendingObserve != nil, observeAllowed() { observePending() }
@@ -207,6 +224,7 @@ final class KeyTap {
             if w.from == cur, exceptionKey(w.typed) == exceptionKey(typed) {
                 let remember = undoMemory.undo(typed)
                 settings.write(undoMemory.text, to: settings.undoURL)
+                forgetPersonal(w.typed, nil)
                 if remember { settings.addException(typed) }
                 wlog("отмена стиранием \(app): \(typed)\(remember ? " (в исключения)" : "")")
                 return (cur, false)
@@ -299,13 +317,19 @@ final class KeyTap {
 
     /// «слово ,» → «слово,»: знак уже ушёл в поле, поэтому стираем его вместе с пробелом и ставим вплотную.
     /// Только с «Исправлять опечатки», вне кода и приложений-исключений.
-    private func fixSpaceBeforePunct(_ ch: Character, _ lang: Lang) {
+    /// `later` — за знаком уже набран пробел: «слово , » → «слово, ».
+    private func fixSpaceBeforePunct(_ ch: Character, _ lang: Lang, later: Bool = false) {
         let ids = [inputApp(fresh: true)?.bundleIdentifier, NSWorkspace.shared.frontmostApplication?.bundleIdentifier]
         guard settings.typos, !anyExcluded(ids, excluded: settings.excludedApps, allowed: settings.allowedApps),
               !(settings.protectCode && codeReason() != nil) else { return }
-        retype(erase: 2, with: String(ch), switchTo: lang)
-        typing.spaceBeforePunctFixed()
-        lastPunctFix = ch
+        if later {
+            retype(erase: 3, with: String(ch) + " ", switchTo: lang)
+            typing.spaceBeforePunctFixedLater()
+        } else {
+            retype(erase: 2, with: String(ch), switchTo: lang)
+            typing.spaceBeforePunctFixed()
+        }
+        lastPunctFix = (ch, later)
     }
 
     /// Клавиша исправления сразу после автозамены: вернуть как было. Первая отмена слова — только вернуть,
@@ -313,7 +337,8 @@ final class KeyTap {
     func undoLastFix() -> Bool {
         if let p = lastPunctFix, let lang = layouts.current() {   // вернуть пробел перед знаком
             lastPunctFix = nil
-            retype(erase: 1, with: " " + String(p), switchTo: lang)
+            if p.later { retype(erase: 2, with: " " + String(p.ch) + " ", switchTo: lang) }
+            else { retype(erase: 1, with: " " + String(p.ch), switchTo: lang) }
             dlog("отмена: пробел перед знаком возвращён")
             return true
         }
@@ -330,6 +355,7 @@ final class KeyTap {
         }
         let remember = undoMemory.undo(f.typed)
         settings.write(undoMemory.text, to: settings.undoURL)
+        forgetPersonal(f.typed, f.text)   // замена могла быть по личному словарю — значит, слово выучено зря
         wlog("отмена \(frontAppID() ?? "?"): \(f.text) → \(f.typed)\(remember ? " (в исключения)" : "")")
         if remember { settings.addException(f.typed) }
         onUndo(f.typed, remember)
