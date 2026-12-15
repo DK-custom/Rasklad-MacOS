@@ -235,35 +235,45 @@ final class KeyTap {
         let words = settings.exceptionWords()
         var result: (erase: Int, text: String, typed: String, target: Lang)?
         var learned: LearnedKey?
+        var source = "" // почему замена: в журнал сверки
         let other = text(keys, layouts.chars(cur.other))
         let mixed = Set(typing.langs.compactMap { $0 }).count > 1
         if !mixed, let r = replacementFix(typed: typed, other: other, cur) {
             result = r
+            source = "замена текста"
         } else if mixed {
             // слово начали в одной раскладке, закончили в другой — читаем клавиши целиком в каждой
             if settings.autoSwitch, let m = mixedFix(keys: keys, langs: typing.langs, layouts, context: typing.phraseLang),
                m.text != m.typed, !isException(typed: m.typed, other: m.text, words) {
                 result = (keys.count + 1, m.text, m.typed, m.target)
+                source = "смешанное"
             }
             typed = String(zip(keys, typing.langs).compactMap { k, l in l.flatMap { char(k, layouts.chars($0)) } })
         } else if settings.autoSwitch, let r = learnedFix(cur) {
             result = (keys.count + 1, text(keys, layouts.chars(cur.other)), typed, cur.other)
             learned = r
+            source = "выученное"
         } else if settings.autoSwitch,
            let fix = phraseFix(prev: typing.ambiguousPrev, keys: keys, current: cur, layouts, context: typing.phraseLang) {
-            if !isException(typed: typed, other: text(keys, layouts.chars(fix.target)), words) { result = fix }
+            if !isException(typed: typed, other: text(keys, layouts.chars(fix.target)), words) {
+                result = fix
+                let last = exceptionKey(String(fix.text.split(separator: " ").last ?? ""))
+                source = personalWords.knows(last, fix.target) ? "личный" : fix.text.contains(" ") ? "фраза" : "раскладка"
+            }
         } else if settings.typos, !words.contains(exceptionKey(typed)) {
             if let t = typoFix(typed, lang: cur) {
                 result = (keys.count + 1, t, typed, cur)
+                source = "опечатка"
             } else if settings.autoSwitch, let f = layoutTypoFix(keys: keys, current: cur, layouts) {
                 result = (keys.count + 1, f.text, typed, f.target) // неверная раскладка и опечатка сразу
+                source = "раскладка+опечатка"
             }
         }
         // случайный Caps Lock посреди слова: и в исправленном слове, и в обычном
         var caseFixed = false
-        if let r = result, let c = caseFix(r.text, r.target) { result?.text = c; caseFixed = true }
+        if let r = result, let c = caseFix(r.text, r.target) { result?.text = c; caseFixed = true; source += "+регистр" }
         else if result == nil, !words.contains(exceptionKey(typed)), !isAbbreviation(typed, cur), let c = caseFix(typed, cur) {
-            result = (keys.count + 1, c, typed, cur); caseFixed = true
+            result = (keys.count + 1, c, typed, cur); caseFixed = true; source = "регистр"
         }
         let tail = typing.punctAfter // знак через ⌃⌥ после слова — уже в поле: стереть и вернуть как набран
         if !tail.isEmpty, let r = result { result = (r.erase + tail.count, r.text + tail, r.typed + tail, r.target) }
@@ -289,7 +299,7 @@ final class KeyTap {
         if caseFixed, capsLock() { setCapsLock(false) } // Caps Lock включили случайно — выключаем
         lastFix = (result.typed, cur, result.text, learned)
         retype(erase: result.erase, with: result.text + " ", switchTo: result.target) // erase включает набранный пробел
-        wlog("авто \(frontAppID() ?? "?"): \(result.typed) → \(result.text)")
+        wlog("авто (\(source)) \(frontAppID() ?? "?"): \(result.typed) → \(result.text)")
         if let k = learned { settings.updateLearned { $0.touch(typed: k.typed, target: k.target) } }
         onFix(result.typed, result.text)
         firstWord(result.target)
