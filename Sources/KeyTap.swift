@@ -215,9 +215,10 @@ final class KeyTap {
             if let note { dlog("правка пропущена: \(note)") }
             lastSkip = note
         }
-        if why != nil { return (nil, false) }
+        if why != nil, !isCodeFence(text(keys, layouts.chars(cur)), cur) { return (nil, false) } // ``` закрывает и код
         var typed = text(keys, layouts.chars(cur))
-        observePending()
+        // слово только что перенабрали вручную — раскладку выбрал пользователь, обратно не исправляем («16e» → «16у»)
+        if observePending() { return (cur, false) }
         let app = frontAppID() ?? "?"
         if let w = retypeWatch {   // стёрли автозамену и набрали то же самое — отмена, не исправляем снова
             retypeWatch = nil
@@ -430,15 +431,17 @@ final class KeyTap {
 
     /// На конце слова: слово, перенабранное посреди набора, учитываем, если после перенабора букв не добавили
     /// (знаки в конце — «github.» — не в счёт).
-    private func observePending() {
+    /// true — слово на этом конце и есть перенабранное вручную.
+    @discardableResult private func observePending() -> Bool {
         defer { pendingObserve = nil }
         lastObserved = nil
         guard let p = pendingObserve, let cur = layouts.current(),
-              p.length == wordLength(text(keys, layouts.chars(cur))) else { return }
+              p.length == wordLength(text(keys, layouts.chars(cur))) else { return false }
         settings.updateLearned { $0.observe(typed: p.key.typed, fixed: p.fixed, target: p.key.target, prev: p.key.prev) }
         personalWords.forget(p.key.typed)
         personalDirty = true
         lastObserved = p.key
+        return true
     }
 
     private func retype(erase: Int, with text: String, switchTo lang: Lang) {

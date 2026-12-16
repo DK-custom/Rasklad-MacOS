@@ -866,4 +866,26 @@ check(punctMayBeLetter(",", .en, l) ? "да" : "нет", "да")
 check(punctMayBeLetter(".", .ru, l) ? "да" : "нет", "нет")
 check(punctMayBeLetter("!", .en, l) ? "да" : "нет", "нет")
 
+
+// 2.2.3, журнал 15-16.12: верные слова, которых нет в проверке орфографии, не «исправляются»
+check(typoFix("аккаунтом", lang: .ru) ?? "nil", "nil")      // исправление «акаунтом» — не слово словарей
+check(typoFix("генерируется", lang: .ru) ?? "nil", "nil")   // набранное есть в словарях macOS
+check(typoFix("сдедать", lang: .ru) ?? "nil", "сделать")    // настоящая опечатка — как прежде
+check(typoFix("recieve", lang: .en) ?? "nil", "receive")
+// латиница с цифрой (iPhone 16e) не переводится в русскую, даже во фразе на русском
+check(decide("16e", in: .en, context: .ru), "nil")
+check(decide("17e", in: .en), "nil")
+// замены без букв (]]] из конвертации выделенного) не учатся и из файла не читаются
+do {
+    var r = LearnedRules()
+    r.observe(typed: "]]]", fixed: "ъъъ", target: .ru, prev: "")
+    r.observe(typed: "]]]", fixed: "ъъъ", target: .ru, prev: "")
+    check("\(r.rules.count)", "0")
+    check("\(LearnedRules(text: "2\tru\t^\t]]] → ъъъ\t\(dayString())\n").rules.count)", "0")
+}
+
+// «]]]» в русской раскладке — ``` (клавиша ` даёт «]»), во фразе на любом языке
+check(decide("]]]", in: .ru), "```")
+check(decide("]]]", in: .ru, context: .ru), "```")
+check(decide("]]", in: .ru), "nil")
 print("all ok, map size en→ru:", l.enToRu.count)

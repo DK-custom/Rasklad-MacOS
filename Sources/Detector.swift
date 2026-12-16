@@ -32,6 +32,7 @@ private func wholeCorrection(keys: [Int], current: Lang, _ l: Layouts, context: 
     let typed = text(keys, l.chars(current))
     var other = text(keys, l.chars(target))
     guard typed.count == keys.count, other.count == keys.count else { return nil }
+    if isCodeFence(typed, current) { return (other, target) }
     let letters = max(other.filter(\.isLetter).count, typed.filter(\.isLetter).count)
     let abbreviation = isAbbreviation(typed, current)
     if (1...3).contains(letters) {
@@ -42,6 +43,7 @@ private func wholeCorrection(keys: [Int], current: Lang, _ l: Layouts, context: 
         // В английской фразе короткое русское («apple b google» → «и») исправляем сразу: иначе слово
         // между двумя английскими так и остаётся. Заглавная одиночная буква — имя (plan B, vitamin D).
         if modelCode(typed, other, current, context: context) { return (other, target) }
+        if current == .en, typed.contains(where: \.isNumber) { return nil }   // латиница с цифрой — модель (16e, x5)
         let t = typed.lowercased(), o = other.lowercased()
         if personalWords.knows(t, current) { return nil }                        // своё слово пользователя
         if personalWords.knows(o, target), !commonShort[current]!.contains(t), !abbreviation { return (other, target) }
@@ -83,6 +85,9 @@ func punctMayBeLetter(_ ch: Character, _ lang: Lang, _ l: Layouts) -> Bool {
     guard let idx = l.chars(lang).first(where: { $0.value == ch })?.key else { return false }
     return l.chars(lang.other)[idx]?.isLetter ?? false
 }
+
+/// «]]]» в русской раскладке — это ``` (клавиша ` в русской раскладке Mac даёт «]»): открыть или закрыть блок кода.
+func isCodeFence(_ typed: String, _ current: Lang) -> Bool { current == .ru && typed == "]]]" }
 
 /// Табличные сокращения и единицы: без английского контекста не меняем ни раскладку («шт» — in,
 /// «рук» — her, «ру» — he), ни опечатку, ни регистр («упак», «мВт»); после числа — никогда.
@@ -451,11 +456,13 @@ func inDictionaries(_ word: String) -> Bool {
 func typoFix(_ typed: String, lang: Lang) -> String? {
     guard !isAbbreviation(typed, lang) else { return nil } // «упак», «компл» — не опечатки
     return typoFix(typed) { core in
-        guard !isWord(core, lang), let fixed = NSSpellChecker.shared.correction(
+        // слово есть в словарях macOS (проверка орфографии не знает форм вроде «генерируется») — не опечатка
+        guard !isWord(core, lang), !inDictionaries(core), let fixed = NSSpellChecker.shared.correction(
             forWordRange: NSRange(location: 0, length: (core as NSString).length), in: core,
             language: lang.rawValue, inSpellDocumentWithTag: 0) else { return nil }
         // проверка иногда предлагает вариант, которого сама не считает словом («пкфапфтф») — такой не берём
-        return isWord(fixed, lang) ? fixed : nil
+        // и вариант, которого нет в словарях macOS («аккаунтом» → «акаунтом»): жаргон проверка правит в бессмыслицу
+        return isWord(fixed, lang) && inDictionaries(fixed) ? fixed : nil
     }
 }
 
@@ -833,7 +840,7 @@ struct LearnedRules {
             guard p.count == 4 || p.count == 5, let n = Int(p[0]), n > 0, let lang = Lang(rawValue: p[1]) else { continue }
             let pair = p[3].components(separatedBy: " → ")
             let used = p.count == 5 ? p[4] : today   // строки 2.1.x без даты — с сегодняшнего дня
-            guard pair.count == 2, !pair[0].isEmpty, !pair[1].isEmpty, daysBetween(used, today) <= 90 else { continue }
+            guard pair.count == 2, pair[0].contains(where: \.isLetter), !pair[1].isEmpty, daysBetween(used, today) <= 90 else { continue }
             rules.append(LearnedRule(count: n, target: lang, prev: p[2] == "^" ? "" : p[2], typed: pair[0], fixed: pair[1],
                                      used: used))
         }
@@ -853,6 +860,7 @@ struct LearnedRules {
 
     mutating func observe(typed: String, fixed: String, target: Lang, prev: String, today: String = dayString()) {
         let t = typed.lowercased()
+        guard t.contains(where: \.isLetter) else { return } // «]]]» — знаки, а не слово: не учимся
         if let i = index(t, target, prev) { rules[i].count += 1; rules[i].used = today }
         else { rules.append(LearnedRule(count: 1, target: target, prev: prev, typed: t, fixed: fixed.lowercased(), used: today)) }
     }
