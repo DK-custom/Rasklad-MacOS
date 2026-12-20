@@ -192,6 +192,17 @@ func wlog(_ s: String) {
     else { try? line.write(to: wordsLogURL) }
 }
 
+/// Для сверки: сколько слов набрано за день. В журнал раз в 50 слов, «слов за день N»;
+/// итог дня - последнее число за дату. Только счёт, без самих слов.
+func countWord() {
+    guard debugWords else { return }
+    let d = UserDefaults.standard, day = dayString()
+    if d.string(forKey: "wordsDay") != day { d.set(day, forKey: "wordsDay"); d.set(0, forKey: "wordsCount") }
+    let n = d.integer(forKey: "wordsCount") + 1
+    d.set(n, forKey: "wordsCount")
+    if n % 50 == 0 { wlog("слов за день \(n)") }
+}
+
 func dlog(_ s: String) {
     rotateLog(logURL, limit: 1_000_000)
     let line = Data("\(Date()) \(s)\n".utf8)

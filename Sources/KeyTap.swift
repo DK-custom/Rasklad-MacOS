@@ -164,6 +164,7 @@ final class KeyTap {
         if (code == 36 || code == 48), !modified, pendingObserve != nil, observeAllowed() { observePending() }
         if code == 36 || code == 48 { phraseApp = nil }
         if typing.keyDown(code: code, key: k, char: ch, modified: modified, lang: lang) == .wordEnd {
+            if !keys.isEmpty { countWord() }
             let (lang, ambiguous) = check()
             typing.endWord(lang: lang, ambiguous: ambiguous)
             earlyRefused = false
