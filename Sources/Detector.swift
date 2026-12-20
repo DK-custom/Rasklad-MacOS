@@ -86,6 +86,22 @@ func punctMayBeLetter(_ ch: Character, _ lang: Lang, _ l: Layouts) -> Bool {
     return l.chars(lang.other)[idx]?.isLetter ?? false
 }
 
+/// Раннее переключение, до пробела: слово в конце сообщения кончается Enter, а на Enter не исправляем
+/// (в чатах Enter отправляет сообщение). `known` — другое прочтение — выученная замена или своё слово.
+/// Набранное в текущей раскладке должно быть не словом и не началом слова (у «пше» есть «пшеница»).
+func earlySwitch(typed: String, current: Lang, known: Bool) -> Bool {
+    guard known, typed.count >= 2, typed.allSatisfy(\.isLetter) else { return false }
+    let t = typed.lowercased()
+    guard !commonShort[current]!.contains(t), !isWord(t, current) else { return false }
+    return !hasCompletions(t, current)
+}
+
+func hasCompletions(_ w: String, _ lang: Lang) -> Bool {
+    let range = NSRange(location: 0, length: (w as NSString).length)
+    return !(NSSpellChecker.shared.completions(forPartialWordRange: range, in: w, language: lang.rawValue,
+                                               inSpellDocumentWithTag: 0) ?? []).isEmpty
+}
+
 /// Число с точкой или запятой, набранное в русской раскладке: «1ю2» → «1.2», «1б5» → «1,5» (версии, дроби).
 func numberWithPoint(_ typed: String, _ current: Lang) -> Bool {
     guard current == .ru, typed.first?.isNumber == true, typed.last?.isNumber == true else { return false }
@@ -609,6 +625,9 @@ struct TypingState {
         if let lang { phraseLang = lang }
         remember(" ")
     }
+
+    /// Текущее слово перенабрано в другой раскладке (раннее переключение или его отмена): клавиши те же.
+    mutating func wordConverted(to lang: Lang) { langs = Array(repeating: lang, count: keys.count) }
 
     /// Предыдущее слово перенабрали в другой раскладке — повторное нажатие вернёт обратно.
     mutating func lastWordConverted(to lang: Lang) {

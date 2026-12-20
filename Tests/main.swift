@@ -916,4 +916,15 @@ do {
     check(r.rules.map(\.fixed).joined(separator: " "), "gmail.")
     check("\(LearnedRules(text: "1\ten\t^\tлщыештювыюзкщ → kostin.ds.pro\t\(dayString())\n").rules.count)", "0")
 }
+// 2.3.0: раннее переключение до пробела — только для выученного или своего слова, и только если набранное
+// в текущей раскладке не слово и не начало слова
+check(earlySwitch(typed: "цршызук", current: .ru, known: true) ? "да" : "нет", "да")
+check(earlySwitch(typed: "cvjnhb", current: .en, known: true) ? "да" : "нет", "да")
+check(earlySwitch(typed: "ФШ", current: .ru, known: true) ? "да" : "нет", "да")
+check(earlySwitch(typed: "цршызук", current: .ru, known: false) ? "да" : "нет", "нет")   // не выучено — ждём пробела
+check(earlySwitch(typed: "пше", current: .ru, known: true) ? "да" : "нет", "нет")       // начало «пшеница»
+check(earlySwitch(typed: "прив", current: .ru, known: true) ? "да" : "нет", "нет")      // начало «привет»
+check(earlySwitch(typed: "ф", current: .ru, known: true) ? "да" : "нет", "нет")         // одна буква
+check(earlySwitch(typed: "1ю2", current: .ru, known: true) ? "да" : "нет", "нет")       // не только буквы
+check(earlySwitch(typed: "как", current: .ru, known: true) ? "да" : "нет", "нет")       // слово
 print("all ok, map size en→ru:", l.enToRu.count)

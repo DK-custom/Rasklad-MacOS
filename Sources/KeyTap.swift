@@ -33,7 +33,9 @@ final class KeyTap {
     private var keys: [Int] { typing.keys }
     private var lastSkip: String?
     private var lastAppPair: String?
-    private var lastFix: (typed: String, from: Lang, text: String, learned: LearnedKey?)? // для отмены, до следующей клавиши
+    private var lastFix: (typed: String, from: Lang, text: String, learned: LearnedKey?, early: Bool)? // для отмены, до следующей клавиши
+    /// Раннюю замену в этом слове отменили: до конца слова его не трогаем.
+    private var earlyRefused = false
     /// Выученные замены. Наблюдение — ручной перенабор целого слова; повторное нажатие на том же слове его отзывает.
     typealias LearnedKey = (typed: String, target: Lang, prev: String)
     private var lastObserved: LearnedKey?
@@ -164,7 +166,9 @@ final class KeyTap {
         if typing.keyDown(code: code, key: k, char: ch, modified: modified, lang: lang) == .wordEnd {
             let (lang, ambiguous) = check()
             typing.endWord(lang: lang, ambiguous: ambiguous)
-        } else if keys.isEmpty { pendingObserve = nil } // слово стёрли или сбросили — учитывать нечего
+            earlyRefused = false
+        } else if keys.isEmpty { pendingObserve = nil; earlyRefused = false } // слово стёрли или сбросили — учитывать нечего
+        else if !modified, ch?.isLetter == true { earlyFix() }
     }
 
     /// Backspace сразу после автозамены: считаем стёртые символы. Стёрли слово целиком (с пробелом) и
@@ -176,7 +180,7 @@ final class KeyTap {
             return
         }
         let step = f.intersection([.maskCommand, .maskAlternate]).isEmpty ? 1 : 1000
-        if let fix = lastFix { erasing = (fix.typed, fix.from, fix.text.count + 1, step) }
+        if let fix = lastFix { erasing = (fix.typed, fix.from, fix.text.count + (fix.early ? 0 : 1), step) }
         else if erasing != nil { erasing!.done += step }
     }
 
@@ -216,6 +220,7 @@ final class KeyTap {
             lastSkip = note
         }
         if why != nil, !isCodeFence(text(keys, layouts.chars(cur)), cur) { return (nil, false) } // ``` закрывает и код
+        if earlyRefused { return (cur, false) } // раннюю замену отменили — слово оставляем как набрано
         var typed = text(keys, layouts.chars(cur))
         // слово только что перенабрали вручную — раскладку выбрал пользователь, обратно не исправляем («16e» → «16у»)
         if observePending() { return (cur, false) }
@@ -298,7 +303,7 @@ final class KeyTap {
             return (nil, false)
         }
         if caseFixed, capsLock() { setCapsLock(false) } // Caps Lock включили случайно — выключаем
-        lastFix = (result.typed, cur, result.text, learned)
+        lastFix = (result.typed, cur, result.text, learned, false)
         retype(erase: result.erase, with: result.text + " ", switchTo: result.target) // erase включает набранный пробел
         wlog("авто (\(source)) \(frontAppID() ?? "?"): \(result.typed) → \(result.text)")
         if let k = learned { settings.updateLearned { $0.touch(typed: k.typed, target: k.target) } }
@@ -355,7 +360,13 @@ final class KeyTap {
         }
         guard let f = lastFix else { return false }
         lastFix = nil
-        retype(erase: f.text.count + 1, with: f.typed + " ", switchTo: f.from)
+        if f.early {   // до пробела: пробела ещё нет, слово продолжают набирать в прежней раскладке
+            retype(erase: f.text.count, with: f.typed, switchTo: f.from)
+            typing.wordConverted(to: f.from)
+            earlyRefused = true
+        } else {
+            retype(erase: f.text.count + 1, with: f.typed + " ", switchTo: f.from)
+        }
         typing.phraseLang = f.from
         if let k = f.learned {   // отменили выученную замену — минус одно исправление, в исключения не пишем
             settings.updateLearned { $0.forget(typed: k.typed, target: k.target, prev: k.prev) }
@@ -372,6 +383,32 @@ final class KeyTap {
         onUndo(f.typed, remember)
         dlog(remember ? "отмена автозамены, слово добавлено в исключения" : "отмена автозамены")
         return true
+    }
+
+    /// Раннее переключение (после буквы, до пробела): набранное — выученная замена или своё слово другого языка,
+    /// а в текущей раскладке это не слово и не начало слова. Дальше слово набирается уже в новой раскладке.
+    /// Сначала дешёвые проверки (в памяти), Accessibility — только если замена нашлась.
+    private func earlyFix() {
+        guard settings.autoSwitch, !earlyRefused, pendingObserve == nil, let cur = layouts.current(),
+              typing.langs.allSatisfy({ $0 == cur }), typing.punctAfter.isEmpty else { return }
+        let typed = text(keys, layouts.chars(cur)), other = text(keys, layouts.chars(cur.other))
+        guard typed.count == keys.count, other.count == keys.count, typed.allSatisfy(\.isLetter) else { return }
+        guard !personalWords.knows(typed, cur) else { return }   // своё слово этого языка
+        let learned = learnedFix(cur)
+        let personal = learned == nil && personalWords.knows(other, cur.other)
+        guard learned != nil || personal, !isException(typed: typed, other: other, settings.exceptionWords()),
+              earlySwitch(typed: typed, current: cur, known: true) else { return }
+        let started = CFAbsoluteTimeGetCurrent()
+        let ids = [inputApp(fresh: true)?.bundleIdentifier, NSWorkspace.shared.frontmostApplication?.bundleIdentifier]
+        guard !anyExcluded(ids, excluded: settings.excludedApps, allowed: settings.allowedApps),
+              !(settings.protectCode && codeReason() != nil) else { return }
+        if typedDuring(CFAbsoluteTimeGetCurrent() - started) { return } // следующая буква уже в очереди
+        retype(erase: keys.count, with: other, switchTo: cur.other)
+        typing.wordConverted(to: cur.other)
+        lastFix = (typed, cur, other, learned, true)
+        wlog("авто (\(personal ? "личный" : "выученное"), до пробела) \(frontAppID() ?? "?"): \(typed) → \(other)")
+        if let k = learned { settings.updateLearned { $0.touch(typed: k.typed, target: k.target) } }
+        onFix(typed, other)
     }
 
     /// Клавиша исправления посреди слова: перенабрать его в другой раскладке (буфер клавиш остаётся тем же).
