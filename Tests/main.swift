@@ -888,4 +888,32 @@ do {
 check(decide("]]]", in: .ru), "```")
 check(decide("]]]", in: .ru, context: .ru), "```")
 check(decide("]]", in: .ru), "nil")
+// 2.2.4, журнал 16-20.12: производные слова, которых нет в словарях, — не опечатки
+check(typoFix("переустановка", lang: .ru) ?? "nil", "nil")     // пере + установка
+check(typoFix("сворачивание", lang: .ru) ?? "nil", "nil")      // от «сворачивать»
+check(typoFix("сворачиванием", lang: .ru) ?? "nil", "nil")
+check(typoFix("приэтом", lang: .ru) ?? "nil", "при этом")      // предлог слитно — раздельно
+check(typoFix("Приэтом,", lang: .ru) ?? "nil", "При этом,")
+check(typoFix("всетаки", lang: .ru) ?? "nil", "все-таки")      // как прежде
+check(typoFix("интеренета", lang: .ru) ?? "nil", "интернета")
+// настоящие опечатки из журнала по-прежнему исправляются
+for (w, f) in [("прробуй", "пробуй"), ("пунк", "пункт"), ("отдельтной", "отдельной"), ("пробоввал", "пробовал"),
+               ("сесссия", "сессия"), ("строкип", "строки"), ("будуть", "будут"), ("чтото", "что-то"),
+               ("агресивные", "агрессивные"), ("приедупреждение", "предупреждение"), ("чкачивать", "скачивать")] {
+    check(typoFix(w, lang: .ru) ?? "nil", f)
+}
+// число с точкой или запятой, набранное в русской раскладке
+check(decide("1ю2", in: .ru), "1.2")
+check(decide("12ю5ю3", in: .ru), "12.5.3")
+check(decide("1б5", in: .ru), "1,5")
+check(decide("1ю", in: .ru), "nil")
+// адреса и домены (точка или @ внутри) в выученные замены не попадают; знак в конце — можно
+do {
+    var r = LearnedRules()
+    r.observe(typed: "лщыештювыюзкщ", fixed: "kostin.ds.pro", target: .en, prev: "")
+    r.observe(typed: "1ю2", fixed: "1.2", target: .en, prev: "")
+    r.observe(typed: "пьфшдю", fixed: "gmail.", target: .en, prev: "")
+    check(r.rules.map(\.fixed).joined(separator: " "), "gmail.")
+    check("\(LearnedRules(text: "1\ten\t^\tлщыештювыюзкщ → kostin.ds.pro\t\(dayString())\n").rules.count)", "0")
+}
 print("all ok, map size en→ru:", l.enToRu.count)

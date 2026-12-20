@@ -32,7 +32,7 @@ private func wholeCorrection(keys: [Int], current: Lang, _ l: Layouts, context: 
     let typed = text(keys, l.chars(current))
     var other = text(keys, l.chars(target))
     guard typed.count == keys.count, other.count == keys.count else { return nil }
-    if isCodeFence(typed, current) { return (other, target) }
+    if isCodeFence(typed, current) || numberWithPoint(typed, current) { return (other, target) }
     let letters = max(other.filter(\.isLetter).count, typed.filter(\.isLetter).count)
     let abbreviation = isAbbreviation(typed, current)
     if (1...3).contains(letters) {
@@ -84,6 +84,13 @@ func wordLength(_ typed: String) -> Int {
 func punctMayBeLetter(_ ch: Character, _ lang: Lang, _ l: Layouts) -> Bool {
     guard let idx = l.chars(lang).first(where: { $0.value == ch })?.key else { return false }
     return l.chars(lang.other)[idx]?.isLetter ?? false
+}
+
+/// Число с точкой или запятой, набранное в русской раскладке: «1ю2» → «1.2», «1б5» → «1,5» (версии, дроби).
+func numberWithPoint(_ typed: String, _ current: Lang) -> Bool {
+    guard current == .ru, typed.first?.isNumber == true, typed.last?.isNumber == true else { return false }
+    return typed.contains { "юб".contains($0) } && typed.allSatisfy { $0.isNumber || "юб".contains($0) }
+        && !typed.contains("юю") && !typed.contains("бб")
 }
 
 /// «]]]» в русской раскладке — это ``` (клавиша ` в русской раскладке Mac даёт «]»): открыть или закрыть блок кода.
@@ -448,6 +455,42 @@ func layoutTypoFix(keys: [Int], current: Lang, _ l: Layouts) -> (text: String, t
     return (fixed, target)
 }
 
+/// Приставки для `derivedWord`: от длинных к коротким, чтобы «пере» проверялась раньше «пре».
+private let ruPrefixes = ["недо", "пере", "пред", "раз", "рас", "без", "бес", "под", "над", "про", "при", "пре",
+                          "от", "вы", "до", "за", "на", "об", "по", "из", "ис", "во", "со", "в", "с", "у", "о"]
+private let nounEndings = ["ниями", "ниях", "нием", "ние", "ния", "нию", "нии", "ний"]
+
+/// Настоящее слово, которого нет ни в проверке орфографии, ни в словарях: приставка к известному слову
+/// («пере» + «установка») или существительное от глагола («сворачивание» от «сворачивать»). Не опечатка.
+func derivedWord(_ word: String, _ lang: Lang) -> Bool {
+    guard lang == .ru else { return false }
+    let w = word.lowercased()
+    for p in ruPrefixes where w.hasPrefix(p) {
+        let rest = String(w.dropFirst(p.count))
+        if rest.count >= 5, isWord(rest, .ru) { return true }
+    }
+    for e in nounEndings where w.hasSuffix(e) {
+        let stem = w.dropLast(e.count)
+        if stem.count >= 4, let v = stem.last, "аяе".contains(v), isWord(stem + "ть", .ru) { return true }
+    }
+    return false
+}
+
+/// Предлог слитно со словом: «приэтом» → «при этом». Только если целиком это не слово, а после предлога — слово.
+private let ruPrepositions = ["через", "перед", "после", "около", "без", "для", "над", "под", "про", "при"]
+func prepositionSplit(_ typed: String) -> String? {
+    let chars = Array(typed)
+    guard let first = chars.firstIndex(where: \.isLetter), let last = chars.lastIndex(where: \.isLetter) else { return nil }
+    let core = String(chars[first...last])
+    guard core.allSatisfy(\.isLetter), !isWord(core, .ru), !inDictionaries(core) else { return nil }
+    for p in ruPrepositions where core.lowercased().hasPrefix(p) {
+        let rest = String(core.dropFirst(p.count))
+        guard rest.count >= 3, rest.first!.isLowercase, isWord(rest, .ru), inDictionaries(rest) else { continue }
+        return String(chars[..<first]) + core.prefix(p.count) + " " + rest + String(chars[(last + 1)...])
+    }
+    return nil
+}
+
 func inDictionaries(_ word: String) -> Bool {
     let w = word.trimmingCharacters(in: .punctuationCharacters)
     return DCSCopyTextDefinition(nil, w as CFString, CFRange(location: 0, length: (w as NSString).length)) != nil
@@ -455,9 +498,10 @@ func inDictionaries(_ word: String) -> Bool {
 
 func typoFix(_ typed: String, lang: Lang) -> String? {
     guard !isAbbreviation(typed, lang) else { return nil } // «упак», «компл» — не опечатки
+    if lang == .ru, let split = prepositionSplit(typed) { return split }
     return typoFix(typed) { core in
         // слово есть в словарях macOS (проверка орфографии не знает форм вроде «генерируется») — не опечатка
-        guard !isWord(core, lang), !inDictionaries(core), let fixed = NSSpellChecker.shared.correction(
+        guard !isWord(core, lang), !inDictionaries(core), !derivedWord(core, lang), let fixed = NSSpellChecker.shared.correction(
             forWordRange: NSRange(location: 0, length: (core as NSString).length), in: core,
             language: lang.rawValue, inSpellDocumentWithTag: 0) else { return nil }
         // проверка иногда предлагает вариант, которого сама не считает словом («пкфапфтф») — такой не берём
@@ -829,6 +873,12 @@ struct LearnedRule: Equatable {
 
 /// Файл learned.txt: строка «число<Tab>язык<Tab>предыдущее слово<Tab>набрано → стало», «^» — начало фразы.
 /// Правило действует в своём окружении; замена, выученная в трёх разных окружениях, — везде.
+/// Почта, домен, путь, число с точкой: «kostin.ds.pro», «a@b», «1.2» — точка, @ или / внутри. Знак в конце («gmail.») — нет.
+func isAddress(_ s: String) -> Bool {
+    let core = s.trimmingCharacters(in: .punctuationCharacters)
+    return core.contains { "@/.".contains($0) }
+}
+
 struct LearnedRules {
     private(set) var rules: [LearnedRule] = []
 
@@ -840,7 +890,7 @@ struct LearnedRules {
             guard p.count == 4 || p.count == 5, let n = Int(p[0]), n > 0, let lang = Lang(rawValue: p[1]) else { continue }
             let pair = p[3].components(separatedBy: " → ")
             let used = p.count == 5 ? p[4] : today   // строки 2.1.x без даты — с сегодняшнего дня
-            guard pair.count == 2, pair[0].contains(where: \.isLetter), !pair[1].isEmpty, daysBetween(used, today) <= 90 else { continue }
+            guard pair.count == 2, pair[0].contains(where: \.isLetter), !pair[1].isEmpty, !isAddress(pair[1]), daysBetween(used, today) <= 90 else { continue }
             rules.append(LearnedRule(count: n, target: lang, prev: p[2] == "^" ? "" : p[2], typed: pair[0], fixed: pair[1],
                                      used: used))
         }
@@ -860,7 +910,7 @@ struct LearnedRules {
 
     mutating func observe(typed: String, fixed: String, target: Lang, prev: String, today: String = dayString()) {
         let t = typed.lowercased()
-        guard t.contains(where: \.isLetter) else { return } // «]]]» — знаки, а не слово: не учимся
+        guard t.contains(where: \.isLetter), !isAddress(fixed) else { return } // «]]]», почта и домены — не учимся
         if let i = index(t, target, prev) { rules[i].count += 1; rules[i].used = today }
         else { rules.append(LearnedRule(count: 1, target: target, prev: prev, typed: t, fixed: fixed.lowercased(), used: today)) }
     }
