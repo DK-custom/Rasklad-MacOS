@@ -561,6 +561,23 @@ func insideCode(field: String?, typed: String) -> Bool {
     return !squeeze(field[...]).isEmpty && squeeze(field[...]).hasSuffix(after)
 }
 
+/// Слово начато раньше, чем помнит буфер (клик, стрелка, Esc посреди слова его сбрасывают): в поле прямо перед
+/// набранным стоит буква того же алфавита. `before` - текст поля перед курсором; он может отставать на пробел
+/// и последнюю букву или уже содержать начало следующего слова.
+func startsMidWord(_ before: String?, typed: String) -> Bool {
+    guard let before, let first = typed.first(where: \.isLetter) else { return false }
+    let near = before.suffix(typed.count + 12)
+    for part in [typed[...], typed.dropLast()] where !part.isEmpty {
+        guard let r = near.range(of: part, options: [.backwards, .caseInsensitive]) else { continue }
+        let after = near[r.upperBound...]   // после слова - только пробел и начало следующего
+        guard after.isEmpty || (part.count == typed.count && after.first!.isWhitespace && !after.dropFirst().contains(where: \.isWhitespace)),
+              r.lowerBound > near.startIndex else { return false }
+        let ch = near[near.index(before: r.lowerBound)]
+        return ch.isLetter && ch.isASCII == first.isASCII
+    }
+    return false
+}
+
 /// В слове набран ` — оно открывает или закрывает код. Закрывающее слово проверяется уже после кавычки:
 /// в поле кавычки парные (а поля с оформлением их и вовсе убирают), но само слово — ещё код.
 func wordTouchesCode(_ typed: String) -> Bool { typed.contains("`") }

@@ -32,6 +32,7 @@ final class KeyTap {
     private var typing = TypingState()
     private var keys: [Int] { typing.keys }
     private var lastSkip: String?
+    private var fieldBefore: String?   // текст поля перед курсором, прочитан при последней проверке слова
     private var lastAppPair: String?
     private var lastFix: (typed: String, from: Lang, text: String, learned: LearnedKey?, early: Bool)? // для отмены, до следующей клавиши
     /// Раннюю замену в этом слове отменили: до конца слова его не трогаем.
@@ -225,8 +226,10 @@ final class KeyTap {
     }
 
     /// Почему слово сейчас нельзя править как текст: поле — редактор кода или курсор внутри ``` / `…`.
+    /// Заодно запоминает текст поля перед курсором (`fieldBefore`).
     private func codeReason() -> String? {
         let ctx = focusedFieldContext()
+        fieldBefore = ctx.before
         if isCodeEditor(ctx.classes) { return "редактор кода" }
         if caretInCode(caretAncestry()) { return "блок кода в поле" } // ``` уже стал блоком: клики и стрелки не сбивают
         return insideCode(field: ctx.before, typed: typing.recent) ? "внутри кода Markdown" : nil
@@ -244,6 +247,7 @@ final class KeyTap {
         if pair != lastAppPair { if let pair { dlog("приложение: \(pair)") }; lastAppPair = pair }
         guard !keys.isEmpty, let cur = layouts.current(),
               !anyExcluded(ids, excluded: settings.excludedApps, allowed: settings.allowedApps) else { return (nil, false) }
+        fieldBefore = settings.protectCode ? nil : focusedFieldContext().before // иначе прочитает codeReason()
         let why = !settings.protectCode ? nil
             : wordTouchesCode(text(keys, layouts.chars(cur))) ? "граница кода `" : codeReason()
         let note = why.map { "\($0) в \(frontAppID() ?? "?")" }
@@ -267,6 +271,12 @@ final class KeyTap {
                 wlog("отмена стиранием \(app): \(typed)\(remember ? " (в исключения)" : "")")
                 return (cur, false)
             }
+        }
+        // начало слова набрали до клика или стрелки: в буфере только конец, его «исправление» испортит слово
+        // («р|егулировки» → «ррегулировки»)
+        if startsMidWord(fieldBefore, typed: typed) {
+            dlog("правка пропущена: начало слова набрано раньше, в \(app)")
+            return (nil, false)
         }
         // «5 шт», «12,5 кг»: сокращение после числа — не трогаем при любом языке фразы и язык не меняем
         if isAbbreviation(typed, cur), afterNumber(typing.recent) { return (nil, false) }
@@ -435,6 +445,8 @@ final class KeyTap {
         let ids = [inputApp(fresh: true)?.bundleIdentifier, NSWorkspace.shared.frontmostApplication?.bundleIdentifier]
         guard !anyExcluded(ids, excluded: settings.excludedApps, allowed: settings.allowedApps),
               !(settings.protectCode && codeReason() != nil) else { return }
+        if !settings.protectCode { fieldBefore = focusedFieldContext().before }
+        guard !startsMidWord(fieldBefore, typed: typed) else { return }   // начало слова набрано до клика
         guard takeQueue() == [] else { return } // следующая буква уже в поле
         retype(erase: keys.count, with: other, switchTo: cur.other)
         typing.wordConverted(to: cur.other)
