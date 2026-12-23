@@ -927,4 +927,15 @@ check(earlySwitch(typed: "прив", current: .ru, known: true) ? "да" : "не
 check(earlySwitch(typed: "ф", current: .ru, known: true) ? "да" : "нет", "нет")         // одна буква
 check(earlySwitch(typed: "1ю2", current: .ru, known: true) ? "да" : "нет", "нет")       // не только буквы
 check(earlySwitch(typed: "как", current: .ru, known: true) ? "да" : "нет", "нет")       // слово
+// буквы, нажатые во время проверки слова: стираются вместе со словом и набираются заново в нужной раскладке
+let nextKeys = [15, 3].map { encodeKey(code: $0, shift: false, caps: false) }   // «ка» = «rf»
+check(typedAhead(nextKeys, l.chars(.ru)) ?? "nil", "ка")
+check(typedAhead(nextKeys, l.chars(.en)) ?? "nil", "rf")
+check(typedAhead([], l.chars(.ru)) ?? "nil", "")                                   // ничего не нажали
+check(typedAhead(nextKeys + [encodeKey(code: 49, shift: false, caps: false)], l.chars(.ru)) ?? "nil", "nil") // уже следующее слово
+check(typedAhead([encodeKey(code: 51, shift: false, caps: false)], l.chars(.ru)) ?? "nil", "nil")            // Backspace
+// «исправление», которое только выбрасывает первую букву, - не опечатка; удвоенная первая - опечатка
+check(typoFix("робо") { _ in "обо" } ?? "nil", "nil")
+check(typoFix("Робо") { _ in "Обо" } ?? "nil", "nil")
+check(typoFix("ппривет") { _ in "привет" } ?? "nil", "привет")
 print("all ok, map size en→ru:", l.enToRu.count)

@@ -48,6 +48,10 @@ final class KeyTap {
     var correctionKey: CorrectionKey = .rightOption { didSet { ropt = correctionKey.tap } }
     private var ropt = ModifierTap.rightOption, fnPress = FnPress()
     private var tap: CFMachPort?
+    /// Нажатия, пришедшие во время проверки слова: забраны из очереди перехвата, обрабатываются после неё.
+    private var held: [(type: CGEventType, event: CGEvent)] = []
+    private var holding = false
+    private static let queueMode = CFRunLoopMode("local.rasklad.queue" as CFString)
     var running: Bool { tap.map { CGEvent.tapIsEnabled(tap: $0) } ?? false }
 
     init(layouts: Layouts, settings: Settings) {
@@ -90,13 +94,40 @@ final class KeyTap {
         guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
                                           options: .listenOnly, eventsOfInterest: mask,
                                           callback: { _, type, event, ctx in
-            Unmanaged<KeyTap>.fromOpaque(ctx!).takeUnretainedValue().handle(type, event)
+            Unmanaged<KeyTap>.fromOpaque(ctx!).takeUnretainedValue().receive(type, event)
             return Unmanaged.passUnretained(event)
         }, userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return false }
         self.tap = tap
-        CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes)
+        let source = CFMachPortCreateRunLoopSource(nil, tap, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, Self.queueMode)
         CGEvent.tapEnable(tap: tap, enable: true)
         return true
+    }
+
+    private func receive(_ type: CGEventType, _ e: CGEvent) {
+        if holding, type != .tapDisabledByTimeout, type != .tapDisabledByUserInput {
+            if e.getIntegerValueField(.eventSourceUserData) != ownEventTag, let c = e.copy() { held.append((type, c)) }
+            return
+        }
+        handle(type, e)
+        while !holding, !held.isEmpty { let h = held.removeFirst(); handle(h.type, h.event) }
+    }
+
+    /// Забрать из очереди перехвата то, что нажали, пока шла проверка: приложение эти нажатия уже получило
+    /// раньше наших Backspace. Клавиши букв; nil - было и другое (клик, пробел, сочетание), править нельзя.
+    private func takeQueue() -> [Int]? {
+        holding = true
+        while CFRunLoopRunInMode(Self.queueMode, 0, true) == .handledSource {}
+        holding = false
+        var next: [Int] = []
+        for h in held {
+            let code = Int(h.event.getIntegerValueField(.keyboardEventKeycode)), f = h.event.flags
+            if h.type == .flagsChanged, code == kVK_Shift || code == kVK_RightShift { continue }
+            guard h.type == .keyDown, f.intersection([.maskCommand, .maskControl, .maskAlternate]).isEmpty else { return nil }
+            next.append(encodeKey(code: code, shift: f.contains(.maskShift), caps: f.contains(.maskAlphaShift)))
+        }
+        return next
     }
 
     private func handle(_ type: CGEventType, _ e: CGEvent) {
@@ -295,17 +326,19 @@ final class KeyTap {
             if let lang { firstWord(lang) }
             return (lang, ambiguous)
         }
-        // Пока опрашивали поле (в браузерах Accessibility бывает медленным), могли нажать следующие клавиши:
-        // они уже в очереди перед нашими Backspace, и те стёрли бы новые буквы, оставив старые. Не правим.
-        let spent = CFAbsoluteTimeGetCurrent() - started
-        if spent > 0.15 { dlog("проверка слова заняла \(Int(spent * 1000)) мс в \(frontAppID() ?? "?")") }
-        if typedDuring(spent) {
-            dlog("правка пропущена: набор продолжился во время проверки (\(Int(spent * 1000)) мс) в \(frontAppID() ?? "?")")
+        // Пока проверяли слово (орфография и Accessibility бывают медленными), могли нажать следующие клавиши:
+        // они уже в поле перед нашими Backspace, и те стёрли бы новые буквы, оставив старые («рефы» → «ррифы»).
+        // Начало следующего слова стираем и набираем заново вместе с этим; что-то другое - не правим.
+        let queued = takeQueue(), spent = Int((CFAbsoluteTimeGetCurrent() - started) * 1000)
+        guard let next = queued.flatMap({ typedAhead($0, layouts.chars(result.target)) }) else {
+            dlog("правка пропущена: набор продолжился во время проверки (\(spent) мс) в \(app)")
             return (nil, false)
         }
+        dlog("правка: проверка \(spent) мс, букв набрано за это время: \(next.count), в \(app)")
         if caseFixed, capsLock() { setCapsLock(false) } // Caps Lock включили случайно — выключаем
         lastFix = (result.typed, cur, result.text, learned, false)
-        retype(erase: result.erase, with: result.text + " ", switchTo: result.target) // erase включает набранный пробел
+        // erase включает набранный пробел
+        retype(erase: result.erase + next.count, with: result.text + " " + next, switchTo: result.target)
         wlog("авто (\(source)) \(frontAppID() ?? "?"): \(result.typed) → \(result.text)")
         if let k = learned { settings.updateLearned { $0.touch(typed: k.typed, target: k.target) } }
         onFix(result.typed, result.text)
@@ -338,7 +371,7 @@ final class KeyTap {
     private func fixSpaceBeforePunct(_ ch: Character, _ lang: Lang, later: Bool = false) {
         let ids = [inputApp(fresh: true)?.bundleIdentifier, NSWorkspace.shared.frontmostApplication?.bundleIdentifier]
         guard settings.typos, !anyExcluded(ids, excluded: settings.excludedApps, allowed: settings.allowedApps),
-              !(settings.protectCode && codeReason() != nil) else { return }
+              !(settings.protectCode && codeReason() != nil), takeQueue() == [] else { return }
         if later {
             retype(erase: 3, with: String(ch) + " ", switchTo: lang)
             typing.spaceBeforePunctFixedLater()
@@ -399,11 +432,10 @@ final class KeyTap {
         let personal = learned == nil && personalWords.knows(other, cur.other)
         guard learned != nil || personal, !isException(typed: typed, other: other, settings.exceptionWords()),
               earlySwitch(typed: typed, current: cur, known: true) else { return }
-        let started = CFAbsoluteTimeGetCurrent()
         let ids = [inputApp(fresh: true)?.bundleIdentifier, NSWorkspace.shared.frontmostApplication?.bundleIdentifier]
         guard !anyExcluded(ids, excluded: settings.excludedApps, allowed: settings.allowedApps),
               !(settings.protectCode && codeReason() != nil) else { return }
-        if typedDuring(CFAbsoluteTimeGetCurrent() - started) { return } // следующая буква уже в очереди
+        guard takeQueue() == [] else { return } // следующая буква уже в поле
         retype(erase: keys.count, with: other, switchTo: cur.other)
         typing.wordConverted(to: cur.other)
         lastFix = (typed, cur, other, learned, true)
@@ -495,11 +527,6 @@ final class KeyTap {
     }
 }
 
-
-/// После начала проверки (`spent` секунд назад) была нажата клавиша — по состоянию железа, без наших событий.
-func typedDuring(_ spent: Double) -> Bool {
-    CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) < spent
-}
 
 private func tagged(_ e: CGEvent?, _ flags: CGEventFlags) -> CGEvent? {
     e?.flags = flags // явно: удерживаемые пользователем модификаторы не примешиваются

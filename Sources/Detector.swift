@@ -347,6 +347,13 @@ func char(_ key: Int, _ chars: [Int: Character]) -> Character? {
 
 func text(_ keys: [Int], _ chars: [Int: Character]) -> String { String(keys.compactMap { char($0, chars) }) }
 
+/// Начало следующего слова, набранное, пока проверялось предыдущее: текст в раскладке `chars`.
+/// nil - там не только буквы (пробел, Backspace, Enter): перенабрать вместе со словом нельзя.
+func typedAhead(_ keys: [Int], _ chars: [Int: Character]) -> String? {
+    let s = text(keys, chars)
+    return s.count == keys.count && s.allSatisfy(\.isLetter) ? s : nil
+}
+
 /// Частые слова до 3 букв. Для коротких слов проверка орфографии бесполезна: она принимает
 /// одиночные буквы, сокращения и редкие формы (z, шт, иге, tot), поэтому решаем по этим спискам.
 let commonShort: [Lang: Set<String>] = [
@@ -453,9 +460,15 @@ func typoFix(_ typed: String, _ correct: (String) -> String?) -> String? {
     let core = String(chars[first...last])
     guard core.count >= 4, core.allSatisfy({ $0.isLetter || $0 == "-" || $0 == "'" }),
           !core.allSatisfy({ !$0.isLetter || $0.isUppercase }), // аббревиатуры не трогаем
-          let fixed = correct(core), fixed != core, !fixed.contains(" "), !isOtherForm(core, fixed), typoLike(core, fixed),
+          let fixed = correct(core), fixed != core, !fixed.contains(" "), !dropsFirstLetter(core, fixed), !isOtherForm(core, fixed), typoLike(core, fixed),
           editDistance(core.lowercased(), fixed.lowercased()) <= (core.count >= 7 ? 2 : 1) else { return nil }
     return String(chars[..<first]) + fixed + String(chars[(last + 1)...])
+}
+
+/// «робо» → «обо»: проверка орфографии просто выбросила первую букву. Удвоенная («ппривет») - опечатка.
+private func dropsFirstLetter(_ core: String, _ fixed: String) -> Bool {
+    let c = Array(core.lowercased())
+    return String(c.dropFirst()) == fixed.lowercased() && c[0] != c[1]
 }
 
 /// Неверная раскладка и опечатка сразу («ghbtdn» → «привет»): в текущей раскладке это не слово и не опечатка,
